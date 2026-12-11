@@ -1,0 +1,69 @@
+.c-prompt-bar {
+  position: absolute;
+  left: 50%;
+  bottom: var(--spacing-lg);
+  transform: translateX(-50%);
+  display: flex;
+  align-items: flex-end;
+  gap: var(--spacing-sm);
+  padding: var(--spacing-md);
+  background-color: var(--color-bg-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-node);
+  width: min(90vw, 760px);
+  z-index: 10;
+}
+
+.c-prompt-bar__select,
+.c-prompt-bar__input {
+  height: 40px;
+  padding: 0 var(--spacing-sm);
+  background-color: var(--color-bg-surface-elevated);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  color: var(--color-text-primary);
+}
+
+.c-prompt-bar__textarea {
+  flex: 1 1 auto;
+  min-height: 40px;
+  max-height: 120px;
+  padding: var(--spacing-sm);
+  background-color: var(--color-bg-surface-elevated);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  color: var(--color-text-primary);
+  resize: vertical;
+}
+
+.c-prompt-bar__button {
+  height: 40px;
+  padding: 0 var(--spacing-md);
+  background-color: var(--color-accent-primary);
+  color: var(--color-text-primary);
+  border: none;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.c-prompt-bar__button:hover:not(:disabled) {
+  background-color: var(--color-accent-hover);
+}
+
+.c-prompt-bar__button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.c-prompt-bar__button--ghost {
+  background-color: transparent;
+  border: 1px solid var(--color-border);
+  color: var(--color-text-secondary);
+}
+
+.c-prompt-bar__button--ghost:hover:not(:disabled) {
+  background-color: var(--color-bg-surface-elevated);
+  color: var(--color-text-primary);
+}

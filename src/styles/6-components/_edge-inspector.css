@@ -1,0 +1,43 @@
+.c-edge-inspector {
+  position: absolute;
+  right: var(--spacing-lg);
+  bottom: 140px;
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-sm);
+  padding: var(--spacing-sm) var(--spacing-md);
+  background-color: var(--color-bg-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-node);
+  z-index: 10;
+}
+
+.c-edge-inspector__title {
+  font-size: var(--font-size-sm);
+  color: var(--color-text-secondary);
+}
+
+.c-edge-inspector__select {
+  height: 32px;
+  padding: 0 var(--spacing-sm);
+  background-color: var(--color-bg-surface-elevated);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  color: var(--color-text-primary);
+}
+
+.c-edge-inspector__delete {
+  height: 32px;
+  padding: 0 var(--spacing-sm);
+  background-color: transparent;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  color: var(--color-text-secondary);
+  cursor: pointer;
+}
+
+.c-edge-inspector__delete:hover {
+  color: var(--color-text-primary);
+  border-color: #ef4444;
+}
