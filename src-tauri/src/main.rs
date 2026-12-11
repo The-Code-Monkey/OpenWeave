@@ -1,0 +1,174 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod ai;
+
+use ai::types::{LLMRequest, ScreenGenerationOutput};
+use futures_util::StreamExt;
+use serde_json::json;
+use std::collections::HashMap;
+use std::sync::Mutex;
+use tauri::{Emitter, State, Window};
+use tokio::sync::watch;
+
+/// Cancellation signals for in-flight generations, keyed by generation id.
+#[derive(Default)]
+struct GenerationRegistry {
+    cancels: Mutex<HashMap<String, watch::Sender<bool>>>,
+}
+
+impl GenerationRegistry {
+    fn register(&self, id: &str, tx: watch::Sender<bool>) {
+        self.cancels.lock().unwrap().insert(id.to_string(), tx);
+    }
+    fn cancel(&self, id: &str) {
+        if let Some(tx) = self.cancels.lock().unwrap().get(id) {
+            let _ = tx.send(true);
+        }
+    }
+    fn remove(&self, id: &str) {
+        self.cancels.lock().unwrap().remove(id);
+    }
+}
+
+#[tauri::command]
+fn cancel_generation(registry: State<'_, GenerationRegistry>, generation_id: String) {
+    registry.cancel(&generation_id);
+}
+
+#[tauri::command]
+async fn generate_screen_layout(
+    window: Window,
+    registry: State<'_, GenerationRegistry>,
+    request: LLMRequest,
+) -> Result<ScreenGenerationOutput, String> {
+    let generation_id = request
+        .generation_id
+        .clone()
+        .filter(|id| !id.trim().is_empty())
+        .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+    let (cancel_tx, mut cancel_rx) = watch::channel(false);
+    registry.register(&generation_id, cancel_tx.clone());
+    // Keep a sender alive for the whole stream so wait_for only fires on cancel.
+    let _keep_alive = cancel_tx;
+
+    let endpoint = ai::endpoint(&request);
+    let payload = ai::payload(&request);
+
+    let cleanup = |registry: &GenerationRegistry| registry.remove(&generation_id);
+
+    window
+        .emit(
+            "ai-generation-start",
+            json!({ "generationId": generation_id.as_str(), "endpoint": endpoint.as_str() }),
+        )
+        .map_err(|e| e.to_string())?;
+
+    let client = reqwest::Client::new();
+    let builder = client
+        .post(&endpoint)
+        .header("Content-Type", "application/json")
+        .json(&payload);
+    let builder = ai::apply_auth(builder, &request);
+
+    let response = match builder.send().await {
+        Ok(response) => response,
+        Err(e) => {
+            cleanup(&registry);
+            return Err(e.to_string());
+        }
+    };
+    let status = response.status();
+
+    if !status.is_success() {
+        let raw_text = response.text().await.unwrap_or_default();
+        cleanup(&registry);
+        return Err(format!("Provider returned {status}: {raw_text}"));
+    }
+
+    let mut stream = response.bytes_stream();
+    let mut buffer = String::new();
+    let mut generated = String::new();
+    let mut cancelled = false;
+
+    loop {
+        let chunk = tokio::select! {
+            biased;
+            _ = cancel_rx.wait_for(|v| *v) => {
+                cancelled = true;
+                None
+            }
+            chunk = stream.next() => chunk,
+        };
+        let Some(chunk) = chunk else {
+            if cancelled {
+                break;
+            }
+            break;
+        };
+        let bytes = match chunk {
+            Ok(bytes) => bytes,
+            Err(e) => {
+                cleanup(&registry);
+                return Err(e.to_string());
+            }
+        };
+        buffer.push_str(&String::from_utf8_lossy(&bytes));
+
+        while let Some(newline) = buffer.find('\n') {
+            let line: String = buffer.drain(..=newline).collect();
+            if let Some(delta) = ai::parse_stream_line(request.provider, &line) {
+                if !delta.is_empty() {
+                    generated.push_str(&delta);
+                    window
+                        .emit(
+                            "ai-generation-chunk",
+                            json!({ "generationId": generation_id.as_str(), "delta": delta }),
+                        )
+                        .map_err(|e| e.to_string())?;
+                }
+            }
+        }
+    }
+
+    cleanup(&registry);
+
+    if cancelled {
+        return Err(format!("Generation cancelled: {generation_id}"));
+    }
+
+    if let Some(delta) = ai::parse_stream_line(request.provider, &buffer) {
+        if !delta.is_empty() {
+            generated.push_str(&delta);
+        }
+    }
+
+    let html_code = ai::strip_code_fences(&generated);
+    let title = ai::derive_title(&html_code, &request.prompt);
+    let design_tokens = ai::extract_design_tokens(&html_code);
+
+    window
+        .emit(
+            "ai-generation-complete",
+            json!({ "generationId": generation_id.as_str(), "htmlCode": html_code.as_str() }),
+        )
+        .map_err(|e| e.to_string())?;
+
+    Ok(ScreenGenerationOutput {
+        screen_id: uuid::Uuid::new_v4().to_string(),
+        generation_id: generation_id.clone(),
+        title,
+        html_code,
+        design_tokens,
+    })
+}
+
+fn main() {
+    tauri::Builder::default()
+        .manage(GenerationRegistry::default())
+        .invoke_handler(tauri::generate_handler![
+            generate_screen_layout,
+            cancel_generation
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running OpenWeave desktop application");
+}

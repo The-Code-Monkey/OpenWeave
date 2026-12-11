@@ -1,0 +1,22 @@
+.c-interaction-edge {
+  padding: 2px 8px;
+  font-size: 0.7rem;
+  font-family: var(--font-family-base);
+  color: var(--color-text-secondary);
+  background-color: var(--color-bg-surface-elevated);
+  border: 1px solid var(--color-border);
+  border-radius: 999px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.c-interaction-edge:hover,
+.c-interaction-edge.is-selected {
+  color: var(--color-text-primary);
+  border-color: var(--color-accent-primary);
+}
+
+.react-flow__edge.selected .react-flow__edge-path {
+  stroke: var(--color-accent-primary);
+  stroke-width: 2;
+}
