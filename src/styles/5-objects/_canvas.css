@@ -1,0 +1,15 @@
+/* Canvas object: React Flow container overrides */
+.react-flow {
+  background-color: var(--color-bg-canvas);
+}
+
+.react-flow__minimap {
+  border-radius: var(--radius-md);
+  overflow: hidden;
+}
+
+.react-flow__controls {
+  border-radius: var(--radius-md);
+  overflow: hidden;
+  box-shadow: var(--shadow-node);
+}

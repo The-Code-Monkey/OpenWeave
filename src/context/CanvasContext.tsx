@@ -1,0 +1,477 @@
+import React, {
+  createContext,
+  useContext,
+  useState,
+  useCallback,
+  useEffect,
+  useRef,
+} from 'react';
+import {
+  Node,
+  Edge,
+  OnNodesChange,
+  OnEdgesChange,
+  OnConnect,
+  applyNodeChanges,
+  applyEdgeChanges,
+  addEdge,
+} from 'reactflow';
+import { invoke } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
+import {
+  ScreenData,
+  ProviderType,
+  LLMRequestPayload,
+  ScreenGenerationOutput,
+  InteractionEdgeData,
+  InteractionKind,
+} from '../types/canvas';
+import { placementForNewScreen } from '../lib/placement';
+import {
+  STORAGE_KEY,
+  parsePersistedCanvas,
+  sanitizeNode,
+  sanitizeEdge,
+  type PersistedCanvas,
+} from '../lib/persistence';
+import {
+  beginGeneration,
+  buildRegenerationPrompt,
+  emptyRegistry,
+  finishGeneration,
+  makeGenerationId,
+  routeChunk,
+  withChunk,
+  type ActiveGeneration,
+  type GenerationKind,
+  type GenerationRegistry,
+  type ScreenSnapshot,
+} from '../lib/generationRouting';
+
+export interface CanvasContextType {
+  nodes: Node<ScreenData>[];
+  edges: Edge<InteractionEdgeData>[];
+  selectedEdgeId: string | null;
+  selectedProvider: ProviderType;
+  activeModel: string;
+  apiKey: string;
+  onNodesChange: OnNodesChange;
+  onEdgesChange: OnEdgesChange;
+  onConnect: OnConnect;
+  setProvider: (provider: ProviderType) => void;
+  setModel: (model: string) => void;
+  setApiKey: (key: string) => void;
+  selectEdge: (id: string | null) => void;
+  updateEdgeInteraction: (id: string, interaction: InteractionKind) => void;
+  removeEdge: (id: string) => void;
+  clearCanvas: () => void;
+  addScreenNode: (id: string, x: number, y: number, data: ScreenData) => void;
+  updateScreenNode: (id: string, patch: Partial<ScreenData>) => void;
+  generateScreen: (prompt: string, sourceNodeId?: string) => Promise<void>;
+  regenerateScreen: (nodeId: string, instruction: string) => Promise<void>;
+  retryScreen: (nodeId: string) => Promise<void>;
+  cancelScreenGeneration: (nodeId: string) => void;
+  renameScreen: (nodeId: string, title: string) => void;
+  deleteScreen: (nodeId: string) => void;
+  duplicateScreen: (nodeId: string) => void;
+}
+
+const CanvasContext = createContext<CanvasContextType | undefined>(undefined);
+
+const loadCanvas = (): PersistedCanvas => {
+  if (typeof localStorage === 'undefined') return { nodes: [], edges: [] };
+  try {
+    return parsePersistedCanvas(localStorage.getItem(STORAGE_KEY));
+  } catch {
+    return { nodes: [], edges: [] };
+  }
+};
+
+const defaultModelFor = (provider: ProviderType): string => {
+  switch (provider) {
+    case 'Ollama':
+      return 'llama3:latest';
+    case 'LMStudio':
+      return 'local-model';
+    case 'OpenAI':
+      return 'gpt-4o-mini';
+    case 'Anthropic':
+      return 'claude-3-5-sonnet-latest';
+    case 'Gemini':
+      return 'gemini-1.5-flash';
+    default:
+      return 'llama3:latest';
+  }
+};
+
+interface RunGenerationArgs {
+  nodeId: string;
+  prompt: string;
+  kind: GenerationKind;
+  previous?: ScreenSnapshot;
+}
+
+export const CanvasProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const [initialCanvas] = useState(loadCanvas);
+  const [nodes, setNodes] = useState<Node<ScreenData>[]>(initialCanvas.nodes);
+  const [edges, setEdges] = useState<Edge<InteractionEdgeData>[]>(initialCanvas.edges);
+  const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
+  const [selectedProvider, setProviderState] = useState<ProviderType>('Ollama');
+  const [activeModel, setModel] = useState<string>('llama3:latest');
+  const [apiKey, setApiKey] = useState<string>('');
+
+  const nodesRef = useRef(nodes);
+  useEffect(() => {
+    nodesRef.current = nodes;
+  }, [nodes]);
+  const edgesRef = useRef(edges);
+  useEffect(() => {
+    edgesRef.current = edges;
+  }, [edges]);
+
+  const registryRef = useRef<GenerationRegistry>(emptyRegistry());
+  const cancelledRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      try {
+        const payload: PersistedCanvas = {
+          nodes: nodes.map(sanitizeNode),
+          edges: edges.map(sanitizeEdge),
+        };
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
+      } catch {
+        // Storage can be unavailable in restricted webviews; the canvas still works in memory.
+      }
+    }, 250);
+
+    return () => window.clearTimeout(timer);
+  }, [nodes, edges]);
+
+  const updateScreenNode = useCallback((id: string, patch: Partial<ScreenData>) => {
+    setNodes((nds) =>
+      nds.map((node) =>
+        node.id === id ? { ...node, data: { ...node.data, ...patch } } : node,
+      ),
+    );
+  }, []);
+
+  // Single lifetime listener: streamed chunks are routed by generation id,
+  // so concurrent generations never cross-talk and late chunks are ignored.
+  useEffect(() => {
+    let unlisten: (() => void) | undefined;
+    let disposed = false;
+    listen<{ generationId?: string; delta?: string }>('ai-generation-chunk', (event) => {
+      const generationId = event.payload?.generationId;
+      const delta = event.payload?.delta ?? '';
+      if (!generationId) return;
+      const entry = routeChunk(registryRef.current, cancelledRef.current, generationId);
+      if (!entry) return;
+      registryRef.current = withChunk(registryRef.current, generationId, delta);
+      const updated = registryRef.current.get(generationId);
+      if (updated && entry.kind === 'new') {
+        updateScreenNode(entry.nodeId, {
+          title: `Generating… ${updated.streamedChars} chars`,
+        });
+      }
+    })
+      .then((fn) => {
+        if (disposed) fn();
+        else unlisten = fn;
+      })
+      .catch(() => {});
+
+    return () => {
+      disposed = true;
+      try {
+        unlisten?.();
+      } catch {
+        // noop
+      }
+    };
+  }, [updateScreenNode]);
+
+  const runGeneration = useCallback(
+    async ({ nodeId, prompt, kind, previous }: RunGenerationArgs) => {
+      const generationId = makeGenerationId();
+      const entry: ActiveGeneration = {
+        generationId,
+        nodeId,
+        kind,
+        streamedChars: 0,
+        previous,
+      };
+      registryRef.current = beginGeneration(registryRef.current, entry);
+      cancelledRef.current.delete(generationId);
+
+      setNodes((nds) =>
+        nds.map((node) =>
+          node.id === nodeId
+            ? {
+                ...node,
+                data: {
+                  ...node.data,
+                  prompt,
+                  generationError: undefined,
+                  isGenerating: true,
+                  ...(kind === 'new'
+                    ? { title: 'Generating…', htmlCode: '', designTokens: [] }
+                    : {}),
+                },
+              }
+            : node,
+        ),
+      );
+
+      try {
+        const payload: LLMRequestPayload = {
+          provider: selectedProvider,
+          model: activeModel,
+          prompt,
+          generationId,
+          apiKey: apiKey || undefined,
+        };
+        const result = await invoke<ScreenGenerationOutput>('generate_screen_layout', {
+          request: payload,
+        });
+        if (cancelledRef.current.has(generationId)) return;
+        updateScreenNode(nodeId, {
+          title: result.title || 'Generated Screen',
+          htmlCode: result.htmlCode,
+          designTokens: result.designTokens || [],
+          isGenerating: false,
+          generationError: undefined,
+        });
+      } catch (err) {
+        if (cancelledRef.current.has(generationId)) return;
+        const message = String(err);
+        if (kind === 'regenerate' && previous) {
+          updateScreenNode(nodeId, { ...previous, isGenerating: false, generationError: message });
+        } else {
+          updateScreenNode(nodeId, { isGenerating: false, generationError: message });
+        }
+      } finally {
+        registryRef.current = finishGeneration(registryRef.current, generationId);
+        cancelledRef.current.delete(generationId);
+      }
+    },
+    [selectedProvider, activeModel, apiKey, updateScreenNode],
+  );
+
+  const cancelScreenGeneration = useCallback((nodeId: string) => {
+    const entry = [...registryRef.current.values()].find((g) => g.nodeId === nodeId);
+    if (!entry) return;
+    cancelledRef.current.add(entry.generationId);
+    invoke('cancel_generation', { generationId: entry.generationId }).catch(() => {});
+    if (entry.previous) {
+      updateScreenNode(nodeId, { ...entry.previous, isGenerating: false, generationError: undefined });
+    } else {
+      updateScreenNode(nodeId, { isGenerating: false, generationError: 'Generation cancelled' });
+    }
+  }, [updateScreenNode]);
+
+  const setProvider = useCallback((provider: ProviderType) => {
+    setProviderState(provider);
+    setModel(defaultModelFor(provider));
+  }, []);
+
+  const onNodesChange: OnNodesChange = useCallback(
+    (changes) => setNodes((nds) => applyNodeChanges(changes, nds)),
+    [],
+  );
+
+  const onEdgesChange: OnEdgesChange = useCallback((changes) => {
+    setEdges((eds) => applyEdgeChanges(changes, eds) as Edge<InteractionEdgeData>[]);
+  }, []);
+
+  const onConnect: OnConnect = useCallback((connection) => {
+    if (!connection.source || !connection.target) return;
+
+    const data: InteractionEdgeData = { interaction: 'navigate' };
+    const edge: Edge<InteractionEdgeData> = {
+      id: `edge-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+      source: connection.source,
+      target: connection.target,
+      sourceHandle: connection.sourceHandle,
+      targetHandle: connection.targetHandle,
+      type: 'interaction',
+      label: data.interaction,
+      data,
+    };
+    setEdges((eds) => addEdge(edge, eds) as Edge<InteractionEdgeData>[]);
+  }, []);
+
+  const selectEdge = useCallback((id: string | null) => {
+    setSelectedEdgeId(id);
+  }, []);
+
+  const updateEdgeInteraction = useCallback((id: string, interaction: InteractionKind) => {
+    setEdges((eds) =>
+      eds.map((edge) =>
+        edge.id === id ? { ...edge, label: interaction, data: { interaction } } : edge
+      )
+    );
+  }, []);
+
+  const removeEdge = useCallback((id: string) => {
+    setEdges((eds) => eds.filter((edge) => edge.id !== id));
+    setSelectedEdgeId((current) => (current === id ? null : current));
+  }, []);
+
+  const clearCanvas = useCallback(() => {
+    for (const entry of registryRef.current.values()) {
+      cancelledRef.current.add(entry.generationId);
+      invoke('cancel_generation', { generationId: entry.generationId }).catch(() => {});
+    }
+    registryRef.current = emptyRegistry();
+    cancelledRef.current.clear();
+    setNodes([]);
+    setEdges([]);
+    setSelectedEdgeId(null);
+    try {
+      localStorage.removeItem(STORAGE_KEY);
+    } catch {
+      // Ignore unavailable storage.
+    }
+  }, []);
+
+  const addScreenNode = useCallback((id: string, x: number, y: number, data: ScreenData) => {
+    const node: Node<ScreenData> = { id, type: 'screenNode', position: { x, y }, data };
+    nodesRef.current = [...nodesRef.current, node];
+    setNodes((nds) => [...nds, node]);
+  }, []);
+
+  const generateScreen = useCallback(
+    async (prompt: string, sourceNodeId?: string) => {
+      const id = `screen-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+      const { x, y } = placementForNewScreen(nodesRef.current, sourceNodeId);
+      addScreenNode(id, x, y, {
+        title: 'Generating…',
+        htmlCode: '',
+        designTokens: [],
+        prompt,
+        isGenerating: true,
+      });
+      await runGeneration({ nodeId: id, prompt, kind: 'new' });
+    },
+    [addScreenNode, runGeneration],
+  );
+
+  const regenerateScreen = useCallback(
+    async (nodeId: string, instruction: string) => {
+      const node = nodesRef.current.find((n) => n.id === nodeId);
+      if (!node || node.data.isGenerating || !instruction.trim()) return;
+      const previous: ScreenSnapshot = {
+        title: node.data.title,
+        htmlCode: node.data.htmlCode,
+        designTokens: node.data.designTokens,
+      };
+      await runGeneration({
+        nodeId,
+        prompt: buildRegenerationPrompt(instruction.trim(), node.data.htmlCode),
+        kind: 'regenerate',
+        previous,
+      });
+    },
+    [runGeneration],
+  );
+
+  const retryScreen = useCallback(
+    async (nodeId: string) => {
+      const node = nodesRef.current.find((n) => n.id === nodeId);
+      if (!node || node.data.isGenerating || !node.data.prompt) return;
+      const isRegenerate = Boolean(node.data.htmlCode?.trim());
+      const previous: ScreenSnapshot = {
+        title: node.data.title,
+        htmlCode: node.data.htmlCode,
+        designTokens: node.data.designTokens,
+      };
+      await runGeneration({
+        nodeId,
+        prompt: node.data.prompt,
+        kind: isRegenerate ? 'regenerate' : 'new',
+        previous: isRegenerate ? previous : undefined,
+      });
+    },
+    [runGeneration],
+  );
+
+  const renameScreen = useCallback((nodeId: string, title: string) => {
+    const trimmed = title.trim();
+    if (!trimmed) return;
+    const node = nodesRef.current.find((n) => n.id === nodeId);
+    if (!node || node.data.isGenerating) return;
+    updateScreenNode(nodeId, { title: trimmed });
+  }, [updateScreenNode]);
+
+  const deleteScreen = useCallback((nodeId: string) => {
+    cancelScreenGeneration(nodeId);
+    nodesRef.current = nodesRef.current.filter((n) => n.id !== nodeId);
+    setNodes((nds) => nds.filter((n) => n.id !== nodeId));
+    const selected = edgesRef.current.find((e) => e.id === selectedEdgeId);
+    setEdges((eds) => eds.filter((e) => e.source !== nodeId && e.target !== nodeId));
+    if (selected && (selected.source === nodeId || selected.target === nodeId)) {
+      setSelectedEdgeId(null);
+    }
+  }, [cancelScreenGeneration, selectedEdgeId]);
+
+  const duplicateScreen = useCallback((nodeId: string) => {
+    const source = nodesRef.current.find((n) => n.id === nodeId);
+    if (!source || source.data.isGenerating) return;
+    const id = `screen-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    const { x, y } = placementForNewScreen(nodesRef.current, nodeId);
+    const node: Node<ScreenData> = {
+      id,
+      type: 'screenNode',
+      position: { x, y },
+      data: {
+        ...source.data,
+        title: `${source.data.title} copy`,
+        isGenerating: false,
+        generationError: undefined,
+      },
+    };
+    nodesRef.current = [...nodesRef.current, node];
+    setNodes((nds) => [...nds, node]);
+  }, []);
+
+  return (
+    <CanvasContext.Provider
+      value={{
+        nodes,
+        edges,
+        selectedEdgeId,
+        selectedProvider,
+        activeModel,
+        apiKey,
+        onNodesChange,
+        onEdgesChange,
+        onConnect,
+        setProvider,
+        setModel,
+        setApiKey,
+        selectEdge,
+        updateEdgeInteraction,
+        removeEdge,
+        clearCanvas,
+        addScreenNode,
+        updateScreenNode,
+        generateScreen,
+        regenerateScreen,
+        retryScreen,
+        cancelScreenGeneration,
+        renameScreen,
+        deleteScreen,
+        duplicateScreen,
+      }}
+    >
+      {children}
+    </CanvasContext.Provider>
+  );
+};
+
+export const useCanvas = () => {
+  const context = useContext(CanvasContext);
+  if (!context) throw new Error('useCanvas must be used within a CanvasProvider');
+  return context;
+};
