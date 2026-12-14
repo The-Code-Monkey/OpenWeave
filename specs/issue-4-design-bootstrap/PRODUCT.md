@@ -12,15 +12,15 @@ Separately, the contract for how the model returns code is only implied by today
 
 ## Solution
 
-A new project starts in a bootstrap state with no DESIGN.md. The sidebar offers two paths: describe the product in a short brief and let the model generate a DESIGN.md, or supply my own DESIGN.md by paste or file upload. A generated document streams in and lands in an editable editor; I can revise it, regenerate it, or accept it. Acceptance is gated by light validation mirroring the DESIGN.md linter's key checks (frontmatter present, a primary colour defined, canonical sections present, no duplicate sections): a document with problems stays editable with the problems named, and cannot be accepted until they are fixed.
+A new project starts in a bootstrap state with no DESIGN.md. There is no separate brief field: the original bottom composer doubles as the brief. Sending a normal message there before a DESIGN.md exists generates a pretty basic DESIGN.md — neutral colours with a single primary accent — unless the message specifies specific colours, moods, or styles, which then drive the design. I can instead supply my own DESIGN.md by paste or file upload. A generated document streams in and lands in an editable editor; I can revise it, regenerate it, or accept it. Acceptance is gated by light validation mirroring the DESIGN.md linter's key checks (frontmatter present, a primary colour defined, canonical sections present, no duplicate sections): a document with problems stays editable with the problems named, and cannot be accepted until they are fixed.
 
-Until a DESIGN.md is accepted, screen generation is hard-blocked: the composer is disabled and explains why. Existing screens on a canvas are never removed or altered by the gate. Once a DESIGN.md is accepted, it is persisted with the project, shown in the sidebar as the active design system (viewable, editable, replaceable), and injected into every screen generation — including regeneration and retry — as the normative source of truth.
+Until a DESIGN.md is accepted, no screen is built: sending in the composer creates the DESIGN.md draft instead, and its placeholder explains this. Existing screens on a canvas are never removed or altered by the gate. Once a DESIGN.md is accepted, it is persisted with the project, shown in the sidebar as the active design system (viewable, editable, replaceable), and injected into every screen generation — including regeneration and retry — as the normative source of truth.
 
 Screen generation gets a real initial prompt (system prompt) with an output contract: reply with exactly one raw HTML fragment and nothing else; begin with a single style block defining `:root` custom properties copied from DESIGN.md tokens; then semantic markup using DESIGN.md component names; no scripts, external assets, or inline styles; designed for a narrow screen column. The existing return path (streamed fragment, assisted fence-stripping, title/token derivation, sandboxed rendering) stays as is — the contract strengthens what the model sends, not the transport.
 
 ## User Stories
 
-1. As a user starting a new project, I want to describe my product in a short brief and have a DESIGN.md generated for me, so that the project starts from a coherent design system instead of a blank guess.
+1. As a user starting a new project, I want sending my first normal message in the original composer to generate a DESIGN.md for me, so that the project starts from a coherent design system instead of a blank guess.
 2. As a user, I want the generated DESIGN.md to follow the DESIGN.md format (token frontmatter plus the canonical prose sections), so that it is usable by other agents and tools, not just OpenWeave.
 3. As a user, I want to watch the DESIGN.md generate via streamed progress and cancel it if it goes wrong, so that I am not stuck waiting on a bad generation.
 4. As a user, I want to edit the generated DESIGN.md before accepting it, so that the accepted document is mine, not just the model's first draft.
@@ -30,8 +30,8 @@ Screen generation gets a real initial prompt (system prompt) with an output cont
 8. As a user, I want to paste in a DESIGN.md I already have, so that an existing design system can drive a new OpenWeave project.
 9. As a user, I want to upload a DESIGN.md file from disk, so that I do not have to copy large documents through a text box.
 10. As a user, I want pasted and uploaded documents to go through the same validation and review step as generated ones, so that no path bypasses the quality gate.
-11. As a user, I want screen generation to be unavailable until a DESIGN.md is accepted, so that the project cannot drift before its design system exists.
-12. As a user, I want the composer to explain why it is disabled, so that the gate reads as guidance rather than a broken app.
+11. As a user, I want my first message in a new project to create a basic DESIGN.md instead of a screen, so that the project cannot drift before its design system exists.
+12. As a user, I want the composer placeholder to explain that a basic DESIGN.md is created first, so that the gate reads as guidance rather than a broken app.
 13. As a user, I want DESIGN.md generation itself to use the model I have selected, so that the whole bootstrap works with my local setup.
 14. As a user, I want every screen generated after acceptance to follow the DESIGN.md's colours, typography, spacing, shape, motion, and voice, so that screens cohere as one product.
 15. As a user, I want the model to be told exactly what to send back — one HTML fragment, a style block sourced from DESIGN.md tokens, semantic markup, no scripts or external assets — so that screens render on the canvas reliably and consistently.

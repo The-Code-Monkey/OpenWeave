@@ -31,6 +31,7 @@ Structure:
 - Then ## sections in this order: Overview, Colors, Typography, Layout, Shapes, Motion & Micro-interaction, Voice & Content Strategy, Components, Do's and Don'ts.
 
 Rules:
+- Palette default: unless the brief specifies colours, a brand mood, or a style direction, design a pretty basic, restrained system — neutral colours (near-white surface, grey secondary/borders, near-black ink) with a single primary accent colour reserved for key actions; secondary and tertiary should be neutral variations rather than additional hues, and typography should be a plain system-ui stack. Any colours, moods, or styles the brief does specify override this default and must drive the palette.
 - Use only widely available font-stack names (for example system-ui, Georgia, monospace stacks); never import webfonts.
 - Every text/background colour pairing you imply must meet WCAG AA contrast (4.5:1 for normal text); choose surface and on-surface values accordingly.
 - Colour and dimension values mentioned in prose must match the frontmatter exactly.
@@ -461,6 +462,10 @@ mod tests {
         bare.design_md = None;
         let bare_system = payload(&bare)["system"].as_str().unwrap().to_string();
         assert!(!bare_system.contains("Project DESIGN.md"));
+
+        // Unspecified briefs default to a basic neutral + primary accent system.
+        assert!(DESIGN_MD_SYSTEM_PROMPT.contains("neutral colours"));
+        assert!(DESIGN_MD_SYSTEM_PROMPT.contains("single primary accent"));
     }
 
     #[test]

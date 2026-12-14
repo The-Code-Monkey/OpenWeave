@@ -23,7 +23,7 @@ const PromptSidebar: React.FC = () => {
     clearDesignDocument,
   } = useCanvas();
   const [prompt, setPrompt] = useState('');
-  const [brief, setBrief] = useState('');
+  const [designBrief, setDesignBrief] = useState('');
   const [pasteText, setPasteText] = useState('');
   const [draft, setDraft] = useState<string | null>(null);
   const [draftSource, setDraftSource] = useState<DesignSource>('generated');
@@ -38,14 +38,21 @@ const PromptSidebar: React.FC = () => {
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     const text = prompt.trim();
-    if (!text || !designDocument) return;
+    if (!text || isGeneratingDesign) return;
     setPrompt('');
-    void generateScreen(text);
+    // Before a DESIGN.md exists, the normal composer message doubles as the
+    // design brief: sending creates the DESIGN.md draft instead of a screen.
+    if (!designDocument) {
+      void handleGenerateDesign(text);
+    } else {
+      void generateScreen(text);
+    }
   };
 
-  const handleGenerateDesign = async () => {
-    const text = brief.trim();
+  const handleGenerateDesign = async (briefText: string) => {
+    const text = briefText.trim();
     if (!text || isGeneratingDesign) return;
+    setDesignBrief(text);
     setIsGeneratingDesign(true);
     setDesignError(undefined);
     setDraft('');
@@ -101,7 +108,7 @@ const PromptSidebar: React.FC = () => {
     setIsViewingDesign(false);
     setDraft(null);
     setPasteText('');
-    setBrief('');
+    setDesignBrief('');
     setDesignError(undefined);
   };
 
@@ -113,34 +120,6 @@ const PromptSidebar: React.FC = () => {
     <form className="c-prompt-sidebar" onSubmit={handleSubmit}>
       {!designDocument ? (
         <div className="c-prompt-sidebar__onboarding">
-          <textarea
-            className="c-prompt-sidebar__brief"
-            aria-label="Describe your product"
-            placeholder="Describe your product — what it is, who it's for, and the feeling it should have…"
-            value={brief}
-            disabled={isGeneratingDesign}
-            rows={4}
-            onChange={(e) => setBrief(e.target.value)}
-          />
-          {isGeneratingDesign ? (
-            <button
-              type="button"
-              className="c-prompt-sidebar__ghost-btn"
-              onClick={cancelDesignGeneration}
-            >
-              Cancel generation
-            </button>
-          ) : (
-            <button
-              type="button"
-              className="c-prompt-sidebar__primary-btn"
-              disabled={!brief.trim()}
-              onClick={() => void handleGenerateDesign()}
-            >
-              Generate DESIGN.md
-            </button>
-          )}
-
           <details className="c-prompt-sidebar__own">
             <summary>Use your own DESIGN.md</summary>
             <textarea
@@ -202,12 +181,21 @@ const PromptSidebar: React.FC = () => {
                 >
                   Accept DESIGN.md
                 </button>
+                {isGeneratingDesign && (
+                  <button
+                    type="button"
+                    className="c-prompt-sidebar__ghost-btn"
+                    onClick={cancelDesignGeneration}
+                  >
+                    Cancel generation
+                  </button>
+                )}
                 {draftSource === 'generated' && (
                   <button
                     type="button"
                     className="c-prompt-sidebar__ghost-btn"
-                    disabled={isGeneratingDesign || !brief.trim()}
-                    onClick={() => void handleGenerateDesign()}
+                    disabled={isGeneratingDesign || !designBrief.trim()}
+                    onClick={() => void handleGenerateDesign(designBrief)}
                   >
                     Regenerate
                   </button>
@@ -323,17 +311,17 @@ const PromptSidebar: React.FC = () => {
           placeholder={
             designDocument
               ? 'Describe the screen you want to generate…'
-              : 'Add a DESIGN.md first — describe your product above'
+              : 'Describe your product or a screen — a basic DESIGN.md is created first'
           }
           value={prompt}
-          disabled={!designDocument}
+          disabled={isGeneratingDesign}
           onChange={(e) => setPrompt(e.target.value)}
           rows={5}
         />
         <button
           className="c-prompt-sidebar__send"
           type="submit"
-          disabled={!prompt.trim() || !designDocument}
+          disabled={!prompt.trim() || isGeneratingDesign}
           aria-label="Generate"
           title="Generate"
         >

@@ -92,10 +92,10 @@ cd src-tauri && cargo test
 
 Before any screen can be generated, the project needs an accepted [DESIGN.md](https://github.com/google-labs-code/design.md) (YAML token frontmatter + canonical prose sections). In the sidebar's bootstrap state you either:
 
-- describe the product in the brief box and click **Generate DESIGN.md** (streamed from the selected Ollama model via `generate_design_document`), then review/edit the draft, or
+- just send a normal message in the bottom composer — there is no separate brief field. Before a DESIGN.md exists, sending creates one (streamed from the selected Ollama model via `generate_design_document`): a pretty basic neutral-colours-plus-one-primary-accent system unless your message specifies specific colours/moods/styles, which then drive the design. Review/edit the draft before accepting, or
 - open **Use your own DESIGN.md**, paste its contents or upload a `.md` file, and review it the same way.
 
-Drafts are checked before acceptance (frontmatter present, `colors.primary` defined, `## Overview`/`## Colors` present, no duplicate sections); problems are listed and block acceptance until fixed. The composer stays disabled ("Add a DESIGN.md first…") until a document is accepted. The accepted document persists under `openweave.design.v1`, shows as a `DESIGN.md ✓` chip in the sidebar (view, edit/save, or replace), and is injected into every screen generation's system prompt as the normative design source. Existing screens are never removed by the gate.
+Drafts are checked before acceptance (frontmatter present, `colors.primary` defined, `## Overview`/`## Colors` present, no duplicate sections); problems are listed and block acceptance until fixed. Until a document is accepted, sending in the composer creates/redrafts the DESIGN.md instead of a screen (its placeholder says a basic DESIGN.md is created first). The accepted document persists under `openweave.design.v1`, shows as a `DESIGN.md ✓` chip in the sidebar (view, edit/save, or replace), and is injected into every screen generation's system prompt as the normative design source. Existing screens are never removed by the gate.
 
 Screen generation uses a builder initial prompt with an output contract: exactly one raw HTML fragment (no fences/doctype/html/head/body), starting with a `<style>` block defining `:root` custom properties copied from DESIGN.md tokens, then semantic markup using DESIGN.md component names — no scripts, external assets, or inline styles.
 
