@@ -3,7 +3,39 @@ pub mod types;
 use serde_json::{json, Value};
 use types::{LLMRequest, ProviderType};
 
-pub const DEFAULT_SYSTEM_PROMPT: &str = "You are OpenWeave, an expert UI designer. Output raw HTML using ITCSS class naming and CSS custom variables for styling. Do not wrap the output in Markdown code fences.";
+/// Initial prompt for screen generation. When a project DESIGN.md is present
+/// it is appended to this prompt by `payload` as the normative source of truth.
+pub const DEFAULT_SYSTEM_PROMPT: &str = r##"You are OpenWeave's screen builder. When a project DESIGN.md is provided below, it is the normative source of truth for colour, typography, spacing, shape, motion, voice, and components: never invent palette, font, spacing, or radius values outside it — if a needed value is missing, use the closest DESIGN.md token.
+
+Output contract — reply with exactly one HTML fragment and nothing else: no Markdown fences, no explanation, no <!DOCTYPE>, <html>, <head>, or <body> elements.
+
+1. Begin with a single <style> block defining :root CSS custom properties for every token you use, with values copied from DESIGN.md (for example colors.primary -> --color-primary, spacing.md -> --spacing-md, rounded.md -> --radius-md). All styling must go through those variables; do not use inline style attributes.
+2. Follow with semantic markup using the DESIGN.md component names as classes where they apply (for example button-primary, card, input-default). Use realistic copy in the DESIGN.md voice, with accessible labels, visible focus states, and semantic elements (header, main, nav, button, label).
+3. No <script>, no external assets, fonts, or images — use CSS shapes, gradients, or initials as placeholders. Links and buttons are inert placeholders (href="#").
+4. Design for a narrow screen column about 320px wide with flowing height, responsive down to 320px. Keep the fragment focused and complete."##;
+
+/// Initial prompt for DESIGN.md generation from a short product brief.
+pub const DESIGN_MD_SYSTEM_PROMPT: &str = r##"You are OpenWeave's design-system author. Write exactly one DESIGN.md document and nothing else: no explanation, and no Markdown code fence around the document.
+
+Structure:
+- YAML frontmatter delimited by lines containing only ---
+  - version: alpha
+  - name: a short PascalCase name chosen from the brief
+  - description: one sentence
+  - colors: primary, secondary, tertiary, neutral, surface, on-surface, error — each a hex colour string
+  - typography: headline-lg, headline-md, body-lg, body-md, label-md — each with fontFamily, fontSize, fontWeight, and lineHeight
+  - rounded: sm, md, lg, full dimensions
+  - spacing: xs, sm, md, lg, xl dimensions
+  - motion: state-change and surface-enter, each with duration, delay, and timingFunction
+  - components: button-primary, button-secondary, card, input-default — values referencing tokens, for example backgroundColor: "{colors.primary}" and rounded: "{rounded.md}"
+- Then ## sections in this order: Overview, Colors, Typography, Layout, Shapes, Motion & Micro-interaction, Voice & Content Strategy, Components, Do's and Don'ts.
+
+Rules:
+- Use only widely available font-stack names (for example system-ui, Georgia, monospace stacks); never import webfonts.
+- Every text/background colour pairing you imply must meet WCAG AA contrast (4.5:1 for normal text); choose surface and on-surface values accordingly.
+- Colour and dimension values mentioned in prose must match the frontmatter exactly.
+- Component token values must reference defined tokens ({colors.primary} style), never unresolved {paths}.
+- Do's and Don'ts must be specific to this product, not generic advice."##;
 
 pub fn endpoint(request: &LLMRequest) -> String {
     if let Some(base) = &request.base_url {
@@ -23,10 +55,18 @@ pub fn endpoint(request: &LLMRequest) -> String {
 }
 
 pub fn payload(request: &LLMRequest) -> Value {
-    let system = request
+    let mut system = request
         .system_prompt
         .clone()
         .unwrap_or_else(|| DEFAULT_SYSTEM_PROMPT.to_string());
+    if let Some(design_md) = &request.design_md {
+        let design_md = design_md.trim();
+        if !design_md.is_empty() {
+            system = format!(
+                "{system}\n\n## Project DESIGN.md (normative — follow it exactly)\n\n{design_md}"
+            );
+        }
+    }
 
     match request.provider {
         ProviderType::Ollama => json!({
@@ -395,6 +435,32 @@ mod tests {
         );
         assert_eq!(derive_title("", ""), "Generated Screen");
         assert_eq!(derive_title("<p>no heading</p>", "p"), "p");
+    }
+
+    #[test]
+    fn payload_appends_design_md_to_the_screen_builder_prompt() {
+        let request = LLMRequest {
+            provider: ProviderType::Ollama,
+            model: "m".to_string(),
+            prompt: "A checkout page".to_string(),
+            base_url: None,
+            api_key: None,
+            system_prompt: None,
+            generation_id: None,
+            design_md: Some("---\nname: X\n---\n## Overview\nHi".to_string()),
+        };
+        let system = payload(&request)["system"].as_str().unwrap().to_string();
+        assert!(
+            system.contains("screen builder"),
+            "default contract: {system}"
+        );
+        assert!(system.contains("Project DESIGN.md"));
+        assert!(system.contains("name: X"));
+
+        let mut bare = request.clone();
+        bare.design_md = None;
+        let bare_system = payload(&bare)["system"].as_str().unwrap().to_string();
+        assert!(!bare_system.contains("Project DESIGN.md"));
     }
 
     #[test]

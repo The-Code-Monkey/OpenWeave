@@ -51,45 +51,50 @@ async fn list_ollama_models() -> Result<Vec<String>, String> {
     Ok(ai::parse_ollama_models(&body))
 }
 
-#[tauri::command]
-async fn generate_screen_layout(
-    window: Window,
-    registry: State<'_, GenerationRegistry>,
-    request: LLMRequest,
-) -> Result<ScreenGenerationOutput, String> {
-    let generation_id = request
+fn generation_id_for(request: &LLMRequest) -> String {
+    request
         .generation_id
         .clone()
         .filter(|id| !id.trim().is_empty())
-        .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+        .unwrap_or_else(|| uuid::Uuid::new_v4().to_string())
+}
+
+/// Streams one provider response, emitting start/chunk events tagged with the
+/// generation id, and returns the assembled raw text.
+async fn stream_provider_text(
+    window: &Window,
+    registry: &GenerationRegistry,
+    request: &LLMRequest,
+    generation_id: &str,
+) -> Result<String, String> {
     let (cancel_tx, mut cancel_rx) = watch::channel(false);
-    registry.register(&generation_id, cancel_tx.clone());
+    registry.register(generation_id, cancel_tx.clone());
     // Keep a sender alive for the whole stream so wait_for only fires on cancel.
     let _keep_alive = cancel_tx;
+    let cleanup = |registry: &GenerationRegistry| registry.remove(generation_id);
 
-    let endpoint = ai::endpoint(&request);
-    let payload = ai::payload(&request);
+    let endpoint = ai::endpoint(request);
+    let payload = ai::payload(request);
 
-    let cleanup = |registry: &GenerationRegistry| registry.remove(&generation_id);
-
-    window
-        .emit(
-            "ai-generation-start",
-            json!({ "generationId": generation_id.as_str(), "endpoint": endpoint.as_str() }),
-        )
-        .map_err(|e| e.to_string())?;
+    if let Err(e) = window.emit(
+        "ai-generation-start",
+        json!({ "generationId": generation_id, "endpoint": endpoint.as_str() }),
+    ) {
+        cleanup(registry);
+        return Err(e.to_string());
+    }
 
     let client = reqwest::Client::new();
     let builder = client
         .post(&endpoint)
         .header("Content-Type", "application/json")
         .json(&payload);
-    let builder = ai::apply_auth(builder, &request);
+    let builder = ai::apply_auth(builder, request);
 
     let response = match builder.send().await {
         Ok(response) => response,
         Err(e) => {
-            cleanup(&registry);
+            cleanup(registry);
             return Err(e.to_string());
         }
     };
@@ -97,7 +102,7 @@ async fn generate_screen_layout(
 
     if !status.is_success() {
         let raw_text = response.text().await.unwrap_or_default();
-        cleanup(&registry);
+        cleanup(registry);
         return Err(format!("Provider returned {status}: {raw_text}"));
     }
 
@@ -115,16 +120,11 @@ async fn generate_screen_layout(
             }
             chunk = stream.next() => chunk,
         };
-        let Some(chunk) = chunk else {
-            if cancelled {
-                break;
-            }
-            break;
-        };
+        let Some(chunk) = chunk else { break };
         let bytes = match chunk {
             Ok(bytes) => bytes,
             Err(e) => {
-                cleanup(&registry);
+                cleanup(registry);
                 return Err(e.to_string());
             }
         };
@@ -135,18 +135,19 @@ async fn generate_screen_layout(
             if let Some(delta) = ai::parse_stream_line(request.provider, &line) {
                 if !delta.is_empty() {
                     generated.push_str(&delta);
-                    window
-                        .emit(
-                            "ai-generation-chunk",
-                            json!({ "generationId": generation_id.as_str(), "delta": delta }),
-                        )
-                        .map_err(|e| e.to_string())?;
+                    if let Err(e) = window.emit(
+                        "ai-generation-chunk",
+                        json!({ "generationId": generation_id, "delta": delta }),
+                    ) {
+                        cleanup(registry);
+                        return Err(e.to_string());
+                    }
                 }
             }
         }
     }
 
-    cleanup(&registry);
+    cleanup(registry);
 
     if cancelled {
         return Err(format!("Generation cancelled: {generation_id}"));
@@ -157,6 +158,18 @@ async fn generate_screen_layout(
             generated.push_str(&delta);
         }
     }
+
+    Ok(generated)
+}
+
+#[tauri::command]
+async fn generate_screen_layout(
+    window: Window,
+    registry: State<'_, GenerationRegistry>,
+    request: LLMRequest,
+) -> Result<ScreenGenerationOutput, String> {
+    let generation_id = generation_id_for(&request);
+    let generated = stream_provider_text(&window, &registry, &request, &generation_id).await?;
 
     let html_code = ai::strip_code_fences(&generated);
     let title = ai::derive_title(&html_code, &request.prompt);
@@ -178,11 +191,37 @@ async fn generate_screen_layout(
     })
 }
 
+/// Generates a DESIGN.md document from the brief in `request.prompt`, using the
+/// design-author prompt and never injecting an existing DESIGN.md.
+#[tauri::command]
+async fn generate_design_document(
+    window: Window,
+    registry: State<'_, GenerationRegistry>,
+    mut request: LLMRequest,
+) -> Result<String, String> {
+    request.system_prompt = Some(ai::DESIGN_MD_SYSTEM_PROMPT.to_string());
+    request.design_md = None;
+    let generation_id = generation_id_for(&request);
+    let generated = stream_provider_text(&window, &registry, &request, &generation_id).await?;
+
+    let document = ai::strip_code_fences(&generated);
+
+    window
+        .emit(
+            "ai-generation-complete",
+            json!({ "generationId": generation_id.as_str(), "htmlCode": document.as_str() }),
+        )
+        .map_err(|e| e.to_string())?;
+
+    Ok(document)
+}
+
 fn main() {
     tauri::Builder::default()
         .manage(GenerationRegistry::default())
         .invoke_handler(tauri::generate_handler![
             generate_screen_layout,
+            generate_design_document,
             cancel_generation,
             list_ollama_models
         ])

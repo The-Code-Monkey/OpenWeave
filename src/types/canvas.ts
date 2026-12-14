@@ -14,6 +14,7 @@ export interface LLMRequestPayload {
   model: string;
   prompt: string;
   generationId: string;
+  designMd?: string;
   baseUrl?: string;
   apiKey?: string;
   systemPrompt?: string;

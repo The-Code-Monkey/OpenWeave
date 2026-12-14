@@ -88,6 +88,17 @@ Rust unit tests for the stream parsers:
 cd src-tauri && cargo test
 ```
 
+## Design bootstrap (DESIGN.md)
+
+Before any screen can be generated, the project needs an accepted [DESIGN.md](https://github.com/google-labs-code/design.md) (YAML token frontmatter + canonical prose sections). In the sidebar's bootstrap state you either:
+
+- describe the product in the brief box and click **Generate DESIGN.md** (streamed from the selected Ollama model via `generate_design_document`), then review/edit the draft, or
+- open **Use your own DESIGN.md**, paste its contents or upload a `.md` file, and review it the same way.
+
+Drafts are checked before acceptance (frontmatter present, `colors.primary` defined, `## Overview`/`## Colors` present, no duplicate sections); problems are listed and block acceptance until fixed. The composer stays disabled ("Add a DESIGN.md first…") until a document is accepted. The accepted document persists under `openweave.design.v1`, shows as a `DESIGN.md ✓` chip in the sidebar (view, edit/save, or replace), and is injected into every screen generation's system prompt as the normative design source. Existing screens are never removed by the gate.
+
+Screen generation uses a builder initial prompt with an output contract: exactly one raw HTML fragment (no fences/doctype/html/head/body), starting with a `<style>` block defining `:root` custom properties copied from DESIGN.md tokens, then semantic markup using DESIGN.md component names — no scripts, external assets, or inline styles.
+
 ## Canvas behaviour
 
 - Each generation creates a `screenNode` with a generating spinner and live character count, placed in the first free canvas slot (never overlapping an existing screen). Several generations can run concurrently; the prompt sidebar is not locked while one runs. The sidebar's send button sits inside the prompt textarea.

@@ -10,6 +10,132 @@
   overflow-y: auto;
 }
 
+.c-prompt-sidebar__onboarding {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-md);
+}
+
+.c-prompt-sidebar__brief,
+.c-prompt-sidebar__paste {
+  width: 100%;
+  padding: var(--spacing-sm);
+  background-color: var(--color-bg-surface-elevated);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  color: var(--color-text-primary);
+  font: inherit;
+  font-size: var(--font-size-sm);
+  resize: vertical;
+}
+
+.c-prompt-sidebar__primary-btn {
+  min-height: 40px;
+  padding: 0 var(--spacing-md);
+  background-color: var(--color-accent-primary);
+  color: var(--color-text-primary);
+  border: none;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.c-prompt-sidebar__primary-btn:hover:not(:disabled) {
+  background-color: var(--color-accent-hover);
+}
+
+.c-prompt-sidebar__primary-btn:disabled,
+.c-prompt-sidebar__ghost-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.c-prompt-sidebar__ghost-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 36px;
+  padding: 0 var(--spacing-md);
+  font: inherit;
+  font-size: var(--font-size-sm);
+  color: var(--color-text-secondary);
+  background-color: transparent;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+
+.c-prompt-sidebar__ghost-btn:hover:not(:disabled) {
+  color: var(--color-text-primary);
+  border-color: var(--color-accent-primary);
+}
+
+.c-prompt-sidebar__own {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-sm);
+}
+
+.c-prompt-sidebar__own summary {
+  font-size: var(--font-size-sm);
+  color: var(--color-text-secondary);
+  cursor: pointer;
+}
+
+.c-prompt-sidebar__row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--spacing-sm);
+}
+
+.c-prompt-sidebar__editor-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-sm);
+}
+
+.c-prompt-sidebar__editor {
+  width: 100%;
+  min-height: 260px;
+  padding: var(--spacing-sm);
+  background-color: var(--color-bg-surface-elevated);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  color: var(--color-text-primary);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.8rem;
+  line-height: 1.5;
+  resize: vertical;
+}
+
+.c-prompt-sidebar__problems {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding-left: 18px;
+  font-size: var(--font-size-sm);
+  color: #ef4444;
+}
+
+.c-prompt-sidebar__design-bar {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--spacing-sm);
+}
+
+.c-prompt-sidebar__chip {
+  font: inherit;
+  font-size: var(--font-size-sm);
+  font-weight: 600;
+  color: var(--color-text-primary);
+  background-color: var(--color-bg-surface-elevated);
+  border: 1px solid var(--color-accent-primary);
+  border-radius: 999px;
+  padding: 6px 12px;
+  cursor: pointer;
+}
+
 .c-prompt-sidebar__field {
   /* Pin the model field (and the composer after it) to the sidebar bottom. */
   margin-top: auto;
