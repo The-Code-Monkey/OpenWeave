@@ -37,13 +37,11 @@ const PromptSidebar: React.FC = () => {
       </div>
 
       <div className="c-prompt-sidebar__field">
-        <label className="c-prompt-sidebar__label" htmlFor="ow-model">
-          Model
-        </label>
         <div className="c-prompt-sidebar__model-row">
           <select
             id="ow-model"
             className="c-prompt-sidebar__select"
+            aria-label="Model"
             value={activeModel}
             disabled={isLoadingModels}
             onChange={(e) => setModel(e.target.value)}
@@ -65,15 +63,9 @@ const PromptSidebar: React.FC = () => {
             ↻
           </button>
         </div>
-        {modelsError ? (
-          <p className="c-prompt-sidebar__hint c-prompt-sidebar__hint--error" role="alert">
+        {modelsError && (
+          <p className="c-prompt-sidebar__error" role="alert">
             {modelsError}
-          </p>
-        ) : (
-          <p className="c-prompt-sidebar__hint">
-            {isLoadingModels
-              ? 'Scanning local Ollama…'
-              : 'Models installed on your local Ollama server.'}
           </p>
         )}
       </div>

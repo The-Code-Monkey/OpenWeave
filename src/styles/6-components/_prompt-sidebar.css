@@ -23,15 +23,11 @@
 }
 
 .c-prompt-sidebar__field {
+  /* Pin the model field (and the composer after it) to the sidebar bottom. */
+  margin-top: auto;
   display: flex;
   flex-direction: column;
   gap: var(--spacing-xs);
-}
-
-.c-prompt-sidebar__label {
-  font-size: var(--font-size-sm);
-  font-weight: 600;
-  color: var(--color-text-primary);
 }
 
 .c-prompt-sidebar__model-row {
@@ -74,12 +70,8 @@
   cursor: not-allowed;
 }
 
-.c-prompt-sidebar__hint {
+.c-prompt-sidebar__error {
   font-size: var(--font-size-sm);
-  color: var(--color-text-secondary);
-}
-
-.c-prompt-sidebar__hint--error {
   color: #ef4444;
 }
 
