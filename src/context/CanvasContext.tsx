@@ -36,6 +36,13 @@ import {
   type DesignDocument,
   type DesignSource,
 } from '../lib/designDocument';
+import {
+  PROJECT_IMAGES_KEY,
+  parseProjectImages,
+  serializeProjectImages,
+  toImagePayload,
+  type ProjectImage,
+} from '../lib/projectAssets';
 import { placementForNewScreen } from '../lib/placement';
 import {
   STORAGE_KEY,
@@ -92,6 +99,9 @@ export interface CanvasContextType {
   cancelDesignGeneration: () => void;
   acceptDesignDocument: (content: string, source: DesignSource) => void;
   clearDesignDocument: () => void;
+  projectImages: ProjectImage[];
+  addProjectImages: (images: { name: string; dataUrl: string }[]) => void;
+  removeProjectImage: (id: string) => void;
 }
 
 const CanvasContext = createContext<CanvasContextType | undefined>(undefined);
@@ -131,6 +141,18 @@ export const CanvasProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     }
   });
   const designGenerationIdRef = useRef<string | null>(null);
+  const [projectImages, setProjectImages] = useState<ProjectImage[]>(() => {
+    if (typeof localStorage === 'undefined') return [];
+    try {
+      return parseProjectImages(localStorage.getItem(PROJECT_IMAGES_KEY));
+    } catch {
+      return [];
+    }
+  });
+  const projectImagesRef = useRef(projectImages);
+  useEffect(() => {
+    projectImagesRef.current = projectImages;
+  }, [projectImages]);
   const [isLoadingModels, setIsLoadingModels] = useState(false);
   const [modelsError, setModelsError] = useState<string | undefined>(undefined);
 
@@ -270,6 +292,10 @@ export const CanvasProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           prompt,
           generationId,
           designMd: designDocument?.content || undefined,
+          images: (() => {
+            const payloadImages = toImagePayload(projectImages);
+            return payloadImages.length > 0 ? payloadImages : undefined;
+          })(),
         };
         const result = await invoke<ScreenGenerationOutput>('generate_screen_layout', {
           request: payload,
@@ -295,7 +321,7 @@ export const CanvasProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         cancelledRef.current.delete(generationId);
       }
     },
-    [activeModel, designDocument, updateScreenNode],
+    [activeModel, designDocument, projectImages, updateScreenNode],
   );
 
   const cancelScreenGeneration = useCallback((nodeId: string) => {
@@ -492,6 +518,10 @@ export const CanvasProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             model: activeModel,
             prompt: brief,
             generationId,
+            images: (() => {
+              const payloadImages = toImagePayload(projectImages);
+              return payloadImages.length > 0 ? payloadImages : undefined;
+            })(),
           } satisfies LLMRequestPayload,
         });
       } finally {
@@ -505,7 +535,36 @@ export const CanvasProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         }
       }
     },
-    [activeModel],
+    [activeModel, projectImages],
+  );
+
+  const persistProjectImages = useCallback((images: ProjectImage[]) => {
+    projectImagesRef.current = images;
+    setProjectImages(images);
+    try {
+      localStorage.setItem(PROJECT_IMAGES_KEY, serializeProjectImages(images));
+    } catch {
+      // Ignore unavailable/full storage; images stay in memory.
+    }
+  }, []);
+
+  const addProjectImages = useCallback(
+    (images: { name: string; dataUrl: string }[]) => {
+      if (images.length === 0) return;
+      const withIds = images.map((image, index) => ({
+        ...image,
+        id: `img-${Date.now()}-${index}-${Math.random().toString(36).slice(2, 8)}`,
+      }));
+      persistProjectImages([...projectImagesRef.current, ...withIds]);
+    },
+    [persistProjectImages],
+  );
+
+  const removeProjectImage = useCallback(
+    (id: string) => {
+      persistProjectImages(projectImagesRef.current.filter((image) => image.id !== id));
+    },
+    [persistProjectImages],
   );
 
   const cancelDesignGeneration = useCallback(() => {
@@ -570,6 +629,9 @@ export const CanvasProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         cancelDesignGeneration,
         acceptDesignDocument,
         clearDesignDocument,
+        projectImages,
+        addProjectImages,
+        removeProjectImage,
       }}
     >
       {children}

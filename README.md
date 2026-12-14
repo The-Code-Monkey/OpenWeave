@@ -93,7 +93,7 @@ cd src-tauri && cargo test
 Before any screen can be generated, the project needs an accepted [DESIGN.md](https://github.com/google-labs-code/design.md) (YAML token frontmatter + canonical prose sections). In the sidebar's bootstrap state you either:
 
 - just send a normal message in the bottom composer — there is no separate brief field. Before a DESIGN.md exists, sending creates one (streamed from the selected Ollama model via `generate_design_document`): a pretty basic neutral-colours-plus-one-primary-accent system unless your message specifies specific colours/moods/styles, which then drive the design. Review/edit the draft before accepting, or
-- open **Use your own DESIGN.md**, paste its contents or upload a `.md` file, and review it the same way.
+- use the **+ button in the composer**: *Upload DESIGN.md…*, *Paste DESIGN.md…*, or *Upload image…*, and review it the same way. Uploaded images (e.g. logos, ≤5 MB) persist as project attachments (`openweave.assets.v1`), appear as thumbnails above the composer with a remove button, and are sent to the provider as base64 `images` on every generation (Ollama; a vision-capable model is needed for them to affect output).
 
 Drafts are checked before acceptance (frontmatter present, `colors.primary` defined, `## Overview`/`## Colors` present, no duplicate sections); problems are listed and block acceptance until fixed. Until a document is accepted, sending in the composer creates/redrafts the DESIGN.md instead of a screen (its placeholder says a basic DESIGN.md is created first). The accepted document persists under `openweave.design.v1`, shows as a `DESIGN.md ✓` chip in the sidebar (view, edit/save, or replace), and is injected into every screen generation's system prompt as the normative design source. Existing screens are never removed by the gate.
 
@@ -101,7 +101,7 @@ Screen generation uses a builder initial prompt with an output contract: exactly
 
 ## Canvas behaviour
 
-- Each generation creates a `screenNode` with a generating spinner and live character count, placed in the first free canvas slot (never overlapping an existing screen). Several generations can run concurrently; the prompt sidebar is not locked while one runs. The sidebar's send button sits inside the prompt textarea.
+- Each generation creates a `screenNode` with a generating spinner and live character count, placed in the first free canvas slot (never overlapping an existing screen). Several generations can run concurrently; the prompt sidebar is not locked while one runs. The sidebar's send button and `+` attach button sit inside the prompt textarea.
 - Screen nodes support rename (inline), regenerate-in-place from an edit instruction (current HTML is sent as context; the old screen is preserved on failure/cancel), duplicate, delete (with connected edges), cancel while generating, and retry after failure using the retained prompt.
 - Generated HTML is rendered in a sandboxed iframe (`sandbox="allow-scripts"`) with its own scoped CSS variables, so generated styles cannot leak into the host UI.
 - Nodes expose source/target handles so screens can be linked with React Flow edges.

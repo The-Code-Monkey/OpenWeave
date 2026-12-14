@@ -25,6 +25,7 @@ pub struct LLMRequest {
     pub system_prompt: Option<String>,
     pub generation_id: Option<String>,
     pub design_md: Option<String>,
+    pub images: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Serialize)]

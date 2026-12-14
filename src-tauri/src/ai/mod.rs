@@ -70,13 +70,21 @@ pub fn payload(request: &LLMRequest) -> Value {
     }
 
     match request.provider {
-        ProviderType::Ollama => json!({
-            "model": request.model,
-            "system": system,
-            "prompt": request.prompt,
-            "stream": true,
-            "options": { "temperature": 0.2 }
-        }),
+        ProviderType::Ollama => {
+            let mut value = json!({
+                "model": request.model,
+                "system": system,
+                "prompt": request.prompt,
+                "stream": true,
+                "options": { "temperature": 0.2 }
+            });
+            if let Some(images) = &request.images {
+                if !images.is_empty() {
+                    value["images"] = json!(images);
+                }
+            }
+            value
+        }
         ProviderType::LmStudio | ProviderType::OpenAI => json!({
             "model": request.model,
             "messages": [
@@ -449,6 +457,7 @@ mod tests {
             system_prompt: None,
             generation_id: None,
             design_md: Some("---\nname: X\n---\n## Overview\nHi".to_string()),
+            images: None,
         };
         let system = payload(&request)["system"].as_str().unwrap().to_string();
         assert!(
@@ -466,6 +475,11 @@ mod tests {
         // Unspecified briefs default to a basic neutral + primary accent system.
         assert!(DESIGN_MD_SYSTEM_PROMPT.contains("neutral colours"));
         assert!(DESIGN_MD_SYSTEM_PROMPT.contains("single primary accent"));
+
+        let mut withimage = request.clone();
+        withimage.images = Some(vec!["AAA".to_string()]);
+        assert_eq!(payload(&withimage)["images"], json!(["AAA"]));
+        assert!(payload(&request)["images"].is_null());
     }
 
     #[test]
