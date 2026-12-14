@@ -20,12 +20,29 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import {
   ScreenData,
-  ProviderType,
   LLMRequestPayload,
   ScreenGenerationOutput,
   InteractionEdgeData,
   InteractionKind,
 } from '../types/canvas';
+import {
+  fetchOllamaModelsViaHttp,
+  OLLAMA_UNREACHABLE_MESSAGE,
+} from '../lib/ollamaModels';
+import {
+  DESIGN_STORAGE_KEY,
+  parseDesignDocument,
+  serializeDesignDocument,
+  type DesignDocument,
+  type DesignSource,
+} from '../lib/designDocument';
+import {
+  PROJECT_IMAGES_KEY,
+  parseProjectImages,
+  serializeProjectImages,
+  toImagePayload,
+  type ProjectImage,
+} from '../lib/projectAssets';
 import { placementForNewScreen } from '../lib/placement';
 import {
   STORAGE_KEY,
@@ -52,15 +69,15 @@ export interface CanvasContextType {
   nodes: Node<ScreenData>[];
   edges: Edge<InteractionEdgeData>[];
   selectedEdgeId: string | null;
-  selectedProvider: ProviderType;
   activeModel: string;
-  apiKey: string;
+  availableModels: string[];
+  isLoadingModels: boolean;
+  modelsError?: string;
+  refreshModels: () => Promise<void>;
   onNodesChange: OnNodesChange;
   onEdgesChange: OnEdgesChange;
   onConnect: OnConnect;
-  setProvider: (provider: ProviderType) => void;
   setModel: (model: string) => void;
-  setApiKey: (key: string) => void;
   selectEdge: (id: string | null) => void;
   updateEdgeInteraction: (id: string, interaction: InteractionKind) => void;
   removeEdge: (id: string) => void;
@@ -74,6 +91,17 @@ export interface CanvasContextType {
   renameScreen: (nodeId: string, title: string) => void;
   deleteScreen: (nodeId: string) => void;
   duplicateScreen: (nodeId: string) => void;
+  designDocument: DesignDocument | null;
+  generateDesignDocument: (
+    brief: string,
+    onProgress?: (text: string) => void,
+  ) => Promise<string>;
+  cancelDesignGeneration: () => void;
+  acceptDesignDocument: (content: string, source: DesignSource) => void;
+  clearDesignDocument: () => void;
+  projectImages: ProjectImage[];
+  addProjectImages: (images: { name: string; dataUrl: string }[]) => void;
+  removeProjectImage: (id: string) => void;
 }
 
 const CanvasContext = createContext<CanvasContextType | undefined>(undefined);
@@ -87,22 +115,8 @@ const loadCanvas = (): PersistedCanvas => {
   }
 };
 
-const defaultModelFor = (provider: ProviderType): string => {
-  switch (provider) {
-    case 'Ollama':
-      return 'llama3:latest';
-    case 'LMStudio':
-      return 'local-model';
-    case 'OpenAI':
-      return 'gpt-4o-mini';
-    case 'Anthropic':
-      return 'claude-3-5-sonnet-latest';
-    case 'Gemini':
-      return 'gemini-1.5-flash';
-    default:
-      return 'llama3:latest';
-  }
-};
+/** Fallback shown until the local Ollama scan returns available models. */
+const DEFAULT_MODEL = 'llama3:latest';
 
 interface RunGenerationArgs {
   nodeId: string;
@@ -116,9 +130,61 @@ export const CanvasProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const [nodes, setNodes] = useState<Node<ScreenData>[]>(initialCanvas.nodes);
   const [edges, setEdges] = useState<Edge<InteractionEdgeData>[]>(initialCanvas.edges);
   const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
-  const [selectedProvider, setProviderState] = useState<ProviderType>('Ollama');
-  const [activeModel, setModel] = useState<string>('llama3:latest');
-  const [apiKey, setApiKey] = useState<string>('');
+  const [activeModel, setModel] = useState<string>(DEFAULT_MODEL);
+  const [availableModels, setAvailableModels] = useState<string[]>([]);
+  const [designDocument, setDesignDocumentState] = useState<DesignDocument | null>(() => {
+    if (typeof localStorage === 'undefined') return null;
+    try {
+      return parseDesignDocument(localStorage.getItem(DESIGN_STORAGE_KEY));
+    } catch {
+      return null;
+    }
+  });
+  const designGenerationIdRef = useRef<string | null>(null);
+  const [projectImages, setProjectImages] = useState<ProjectImage[]>(() => {
+    if (typeof localStorage === 'undefined') return [];
+    try {
+      return parseProjectImages(localStorage.getItem(PROJECT_IMAGES_KEY));
+    } catch {
+      return [];
+    }
+  });
+  const projectImagesRef = useRef(projectImages);
+  useEffect(() => {
+    projectImagesRef.current = projectImages;
+  }, [projectImages]);
+  const [isLoadingModels, setIsLoadingModels] = useState(false);
+  const [modelsError, setModelsError] = useState<string | undefined>(undefined);
+  const modelScanIdRef = useRef(0);
+
+  const refreshModels = useCallback(async () => {
+    const scanId = ++modelScanIdRef.current;
+    setIsLoadingModels(true);
+    try {
+      let names: string[];
+      try {
+        names = await invoke<string[]>('list_ollama_models');
+      } catch {
+        if (scanId !== modelScanIdRef.current) return;
+        // Browser-only dev (no Tauri shell): ask Ollama directly.
+        names = await fetchOllamaModelsViaHttp();
+      }
+      if (scanId !== modelScanIdRef.current) return;
+      setAvailableModels(names);
+      setModelsError(undefined);
+      if (names.length > 0) {
+        setModel((current) => (names.includes(current) ? current : names[0]));
+      }
+    } catch {
+      if (scanId === modelScanIdRef.current) setModelsError(OLLAMA_UNREACHABLE_MESSAGE);
+    } finally {
+      if (scanId === modelScanIdRef.current) setIsLoadingModels(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshModels();
+  }, [refreshModels]);
 
   const nodesRef = useRef(nodes);
   useEffect(() => {
@@ -225,11 +291,15 @@ export const CanvasProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
       try {
         const payload: LLMRequestPayload = {
-          provider: selectedProvider,
+          provider: 'Ollama',
           model: activeModel,
           prompt,
           generationId,
-          apiKey: apiKey || undefined,
+          designMd: designDocument?.content || undefined,
+          images: (() => {
+            const payloadImages = toImagePayload(projectImages);
+            return payloadImages.length > 0 ? payloadImages : undefined;
+          })(),
         };
         const result = await invoke<ScreenGenerationOutput>('generate_screen_layout', {
           request: payload,
@@ -255,7 +325,7 @@ export const CanvasProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         cancelledRef.current.delete(generationId);
       }
     },
-    [selectedProvider, activeModel, apiKey, updateScreenNode],
+    [activeModel, designDocument, projectImages, updateScreenNode],
   );
 
   const cancelScreenGeneration = useCallback((nodeId: string) => {
@@ -269,11 +339,6 @@ export const CanvasProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       updateScreenNode(nodeId, { isGenerating: false, generationError: 'Generation cancelled' });
     }
   }, [updateScreenNode]);
-
-  const setProvider = useCallback((provider: ProviderType) => {
-    setProviderState(provider);
-    setModel(defaultModelFor(provider));
-  }, []);
 
   const onNodesChange: OnNodesChange = useCallback(
     (changes) => setNodes((nds) => applyNodeChanges(changes, nds)),
@@ -343,6 +408,7 @@ export const CanvasProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
   const generateScreen = useCallback(
     async (prompt: string, sourceNodeId?: string) => {
+      if (!designDocument) return;
       const id = `screen-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
       const { x, y } = placementForNewScreen(nodesRef.current, sourceNodeId);
       addScreenNode(id, x, y, {
@@ -354,13 +420,13 @@ export const CanvasProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       });
       await runGeneration({ nodeId: id, prompt, kind: 'new' });
     },
-    [addScreenNode, runGeneration],
+    [addScreenNode, runGeneration, designDocument],
   );
 
   const regenerateScreen = useCallback(
     async (nodeId: string, instruction: string) => {
       const node = nodesRef.current.find((n) => n.id === nodeId);
-      if (!node || node.data.isGenerating || !instruction.trim()) return;
+      if (!node || !designDocument || node.data.isGenerating || !instruction.trim()) return;
       const previous: ScreenSnapshot = {
         title: node.data.title,
         htmlCode: node.data.htmlCode,
@@ -373,13 +439,13 @@ export const CanvasProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         previous,
       });
     },
-    [runGeneration],
+    [runGeneration, designDocument],
   );
 
   const retryScreen = useCallback(
     async (nodeId: string) => {
       const node = nodesRef.current.find((n) => n.id === nodeId);
-      if (!node || node.data.isGenerating || !node.data.prompt) return;
+      if (!node || !designDocument || node.data.isGenerating || !node.data.prompt) return;
       const isRegenerate = Boolean(node.data.htmlCode?.trim());
       const previous: ScreenSnapshot = {
         title: node.data.title,
@@ -393,7 +459,7 @@ export const CanvasProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         previous: isRegenerate ? previous : undefined,
       });
     },
-    [runGeneration],
+    [runGeneration, designDocument],
   );
 
   const renameScreen = useCallback((nodeId: string, title: string) => {
@@ -435,21 +501,120 @@ export const CanvasProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     setNodes((nds) => [...nds, node]);
   }, []);
 
+  const generateDesignDocument = useCallback(
+    async (brief: string, onProgress?: (text: string) => void): Promise<string> => {
+      const generationId = makeGenerationId();
+      designGenerationIdRef.current = generationId;
+      let accumulated = '';
+      const unlisten = await listen<{ generationId?: string; delta?: string }>(
+        'ai-generation-chunk',
+        (event) => {
+          if (event.payload?.generationId !== generationId) return;
+          accumulated += event.payload.delta ?? '';
+          onProgress?.(accumulated);
+        },
+      ).catch(() => () => {});
+
+      try {
+        return await invoke<string>('generate_design_document', {
+          request: {
+            provider: 'Ollama',
+            model: activeModel,
+            prompt: brief,
+            generationId,
+            images: (() => {
+              const payloadImages = toImagePayload(projectImages);
+              return payloadImages.length > 0 ? payloadImages : undefined;
+            })(),
+          } satisfies LLMRequestPayload,
+        });
+      } finally {
+        try {
+          unlisten();
+        } catch {
+          // noop
+        }
+        if (designGenerationIdRef.current === generationId) {
+          designGenerationIdRef.current = null;
+        }
+      }
+    },
+    [activeModel, projectImages],
+  );
+
+  const persistProjectImages = useCallback((images: ProjectImage[]) => {
+    projectImagesRef.current = images;
+    setProjectImages(images);
+    try {
+      localStorage.setItem(PROJECT_IMAGES_KEY, serializeProjectImages(images));
+    } catch {
+      // Ignore unavailable/full storage; images stay in memory.
+    }
+  }, []);
+
+  const addProjectImages = useCallback(
+    (images: { name: string; dataUrl: string }[]) => {
+      if (images.length === 0) return;
+      const withIds = images.map((image, index) => ({
+        ...image,
+        id: `img-${Date.now()}-${index}-${Math.random().toString(36).slice(2, 8)}`,
+      }));
+      persistProjectImages([...projectImagesRef.current, ...withIds]);
+    },
+    [persistProjectImages],
+  );
+
+  const removeProjectImage = useCallback(
+    (id: string) => {
+      persistProjectImages(projectImagesRef.current.filter((image) => image.id !== id));
+    },
+    [persistProjectImages],
+  );
+
+  const cancelDesignGeneration = useCallback(() => {
+    const generationId = designGenerationIdRef.current;
+    if (!generationId) return;
+    invoke('cancel_generation', { generationId }).catch(() => {});
+  }, []);
+
+  const acceptDesignDocument = useCallback((content: string, source: DesignSource) => {
+    const doc: DesignDocument = {
+      content,
+      source,
+      updatedAt: new Date().toISOString(),
+    };
+    setDesignDocumentState(doc);
+    try {
+      localStorage.setItem(DESIGN_STORAGE_KEY, serializeDesignDocument(doc));
+    } catch {
+      // Storage can be unavailable in restricted webviews; keep it in memory.
+    }
+  }, []);
+
+  const clearDesignDocument = useCallback(() => {
+    setDesignDocumentState(null);
+    try {
+      localStorage.removeItem(DESIGN_STORAGE_KEY);
+    } catch {
+      // Ignore unavailable storage.
+    }
+  }, []);
+
   return (
     <CanvasContext.Provider
       value={{
         nodes,
         edges,
         selectedEdgeId,
-        selectedProvider,
         activeModel,
-        apiKey,
+        availableModels,
+        isLoadingModels,
+        modelsError,
+        refreshModels,
         onNodesChange,
         onEdgesChange,
         onConnect,
-        setProvider,
         setModel,
-        setApiKey,
         selectEdge,
         updateEdgeInteraction,
         removeEdge,
@@ -463,6 +628,14 @@ export const CanvasProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         renameScreen,
         deleteScreen,
         duplicateScreen,
+        designDocument,
+        generateDesignDocument,
+        cancelDesignGeneration,
+        acceptDesignDocument,
+        clearDesignDocument,
+        projectImages,
+        addProjectImages,
+        removeProjectImage,
       }}
     >
       {children}
