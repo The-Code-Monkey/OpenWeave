@@ -266,7 +266,6 @@
   min-height: 120px;
   padding: var(--spacing-sm);
   padding-bottom: 44px;
-  padding-left: 44px;
   background-color: var(--color-bg-surface-elevated);
   border: 1px solid var(--color-border);
   border-radius: var(--radius-sm);
