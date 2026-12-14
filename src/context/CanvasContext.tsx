@@ -155,26 +155,30 @@ export const CanvasProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   }, [projectImages]);
   const [isLoadingModels, setIsLoadingModels] = useState(false);
   const [modelsError, setModelsError] = useState<string | undefined>(undefined);
+  const modelScanIdRef = useRef(0);
 
   const refreshModels = useCallback(async () => {
+    const scanId = ++modelScanIdRef.current;
     setIsLoadingModels(true);
     try {
       let names: string[];
       try {
         names = await invoke<string[]>('list_ollama_models');
       } catch {
+        if (scanId !== modelScanIdRef.current) return;
         // Browser-only dev (no Tauri shell): ask Ollama directly.
         names = await fetchOllamaModelsViaHttp();
       }
+      if (scanId !== modelScanIdRef.current) return;
       setAvailableModels(names);
       setModelsError(undefined);
       if (names.length > 0) {
         setModel((current) => (names.includes(current) ? current : names[0]));
       }
     } catch {
-      setModelsError(OLLAMA_UNREACHABLE_MESSAGE);
+      if (scanId === modelScanIdRef.current) setModelsError(OLLAMA_UNREACHABLE_MESSAGE);
     } finally {
-      setIsLoadingModels(false);
+      if (scanId === modelScanIdRef.current) setIsLoadingModels(false);
     }
   }, []);
 

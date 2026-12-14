@@ -7,6 +7,7 @@ use futures_util::StreamExt;
 use serde_json::json;
 use std::collections::HashMap;
 use std::sync::Mutex;
+use std::time::Duration;
 use tauri::{Emitter, State, Window};
 use tokio::sync::watch;
 
@@ -40,6 +41,7 @@ fn cancel_generation(registry: State<'_, GenerationRegistry>, generation_id: Str
 async fn list_ollama_models() -> Result<Vec<String>, String> {
     let response = reqwest::Client::new()
         .get(ai::OLLAMA_TAGS_ENDPOINT)
+        .timeout(Duration::from_secs(5))
         .send()
         .await
         .map_err(|e| format!("Could not reach Ollama at localhost:11434: {e}"))?;
