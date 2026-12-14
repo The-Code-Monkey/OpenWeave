@@ -10,18 +10,6 @@
   overflow-y: auto;
 }
 
-.c-prompt-sidebar__title {
-  font-size: var(--font-size-lg);
-  font-weight: 700;
-  color: var(--color-text-primary);
-}
-
-.c-prompt-sidebar__subtitle {
-  margin-top: var(--spacing-xs);
-  font-size: var(--font-size-sm);
-  color: var(--color-text-secondary);
-}
-
 .c-prompt-sidebar__field {
   /* Pin the model field (and the composer after it) to the sidebar bottom. */
   margin-top: auto;

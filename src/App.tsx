@@ -29,13 +29,6 @@ const PromptSidebar: React.FC = () => {
 
   return (
     <form className="c-prompt-sidebar" onSubmit={handleSubmit}>
-      <div className="c-prompt-sidebar__heading">
-        <h1 className="c-prompt-sidebar__title">OpenWeave</h1>
-        <p className="c-prompt-sidebar__subtitle">
-          Describe a screen and generate it locally with Ollama.
-        </p>
-      </div>
-
       <div className="c-prompt-sidebar__field">
         <div className="c-prompt-sidebar__model-row">
           <select
