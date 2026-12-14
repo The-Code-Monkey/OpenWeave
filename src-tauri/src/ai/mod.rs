@@ -150,6 +150,24 @@ pub fn parse_stream_line(provider: ProviderType, line: &str) -> Option<String> {
     text.map(str::to_string)
 }
 
+pub const OLLAMA_TAGS_ENDPOINT: &str = "http://localhost:11434/api/tags";
+
+/// Model names from an Ollama `/api/tags` response body, in returned order.
+pub fn parse_ollama_models(body: &str) -> Vec<String> {
+    let Ok(value) = serde_json::from_str::<Value>(body) else {
+        return Vec::new();
+    };
+    let Some(models) = value.get("models").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    models
+        .iter()
+        .filter_map(|m| m.get("name").and_then(Value::as_str))
+        .filter(|name| !name.trim().is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
 pub fn strip_code_fences(text: &str) -> String {
     let trimmed = text.trim();
     if !trimmed.starts_with("```") {
@@ -377,6 +395,18 @@ mod tests {
         );
         assert_eq!(derive_title("", ""), "Generated Screen");
         assert_eq!(derive_title("<p>no heading</p>", "p"), "p");
+    }
+
+    #[test]
+    fn parses_ollama_model_names() {
+        let body = r#"{"models":[{"name":"qwen4-128k:latest","size":1},{"name":"llama3:latest"}]}"#;
+        assert_eq!(
+            parse_ollama_models(body),
+            vec!["qwen4-128k:latest", "llama3:latest"]
+        );
+        assert!(parse_ollama_models(r#"{"models":[]}"#).is_empty());
+        assert!(parse_ollama_models("not json").is_empty());
+        assert!(parse_ollama_models(r#"{"models":[{"size":1}]}"#).is_empty());
     }
 
     #[test]

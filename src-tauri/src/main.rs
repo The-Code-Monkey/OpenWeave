@@ -35,6 +35,22 @@ fn cancel_generation(registry: State<'_, GenerationRegistry>, generation_id: Str
     registry.cancel(&generation_id);
 }
 
+/// Names of the models available on the local Ollama server.
+#[tauri::command]
+async fn list_ollama_models() -> Result<Vec<String>, String> {
+    let response = reqwest::Client::new()
+        .get(ai::OLLAMA_TAGS_ENDPOINT)
+        .send()
+        .await
+        .map_err(|e| format!("Could not reach Ollama at localhost:11434: {e}"))?;
+    let status = response.status();
+    if !status.is_success() {
+        return Err(format!("Ollama returned {status}"));
+    }
+    let body = response.text().await.map_err(|e| e.to_string())?;
+    Ok(ai::parse_ollama_models(&body))
+}
+
 #[tauri::command]
 async fn generate_screen_layout(
     window: Window,
@@ -167,7 +183,8 @@ fn main() {
         .manage(GenerationRegistry::default())
         .invoke_handler(tauri::generate_handler![
             generate_screen_layout,
-            cancel_generation
+            cancel_generation,
+            list_ollama_models
         ])
         .run(tauri::generate_context!())
         .expect("error while running OpenWeave desktop application");

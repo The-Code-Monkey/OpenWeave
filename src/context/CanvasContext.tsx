@@ -20,12 +20,15 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import {
   ScreenData,
-  ProviderType,
   LLMRequestPayload,
   ScreenGenerationOutput,
   InteractionEdgeData,
   InteractionKind,
 } from '../types/canvas';
+import {
+  fetchOllamaModelsViaHttp,
+  OLLAMA_UNREACHABLE_MESSAGE,
+} from '../lib/ollamaModels';
 import { placementForNewScreen } from '../lib/placement';
 import {
   STORAGE_KEY,
@@ -52,15 +55,15 @@ export interface CanvasContextType {
   nodes: Node<ScreenData>[];
   edges: Edge<InteractionEdgeData>[];
   selectedEdgeId: string | null;
-  selectedProvider: ProviderType;
   activeModel: string;
-  apiKey: string;
+  availableModels: string[];
+  isLoadingModels: boolean;
+  modelsError?: string;
+  refreshModels: () => Promise<void>;
   onNodesChange: OnNodesChange;
   onEdgesChange: OnEdgesChange;
   onConnect: OnConnect;
-  setProvider: (provider: ProviderType) => void;
   setModel: (model: string) => void;
-  setApiKey: (key: string) => void;
   selectEdge: (id: string | null) => void;
   updateEdgeInteraction: (id: string, interaction: InteractionKind) => void;
   removeEdge: (id: string) => void;
@@ -87,22 +90,8 @@ const loadCanvas = (): PersistedCanvas => {
   }
 };
 
-const defaultModelFor = (provider: ProviderType): string => {
-  switch (provider) {
-    case 'Ollama':
-      return 'llama3:latest';
-    case 'LMStudio':
-      return 'local-model';
-    case 'OpenAI':
-      return 'gpt-4o-mini';
-    case 'Anthropic':
-      return 'claude-3-5-sonnet-latest';
-    case 'Gemini':
-      return 'gemini-1.5-flash';
-    default:
-      return 'llama3:latest';
-  }
-};
+/** Fallback shown until the local Ollama scan returns available models. */
+const DEFAULT_MODEL = 'llama3:latest';
 
 interface RunGenerationArgs {
   nodeId: string;
@@ -116,9 +105,36 @@ export const CanvasProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const [nodes, setNodes] = useState<Node<ScreenData>[]>(initialCanvas.nodes);
   const [edges, setEdges] = useState<Edge<InteractionEdgeData>[]>(initialCanvas.edges);
   const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
-  const [selectedProvider, setProviderState] = useState<ProviderType>('Ollama');
-  const [activeModel, setModel] = useState<string>('llama3:latest');
-  const [apiKey, setApiKey] = useState<string>('');
+  const [activeModel, setModel] = useState<string>(DEFAULT_MODEL);
+  const [availableModels, setAvailableModels] = useState<string[]>([]);
+  const [isLoadingModels, setIsLoadingModels] = useState(false);
+  const [modelsError, setModelsError] = useState<string | undefined>(undefined);
+
+  const refreshModels = useCallback(async () => {
+    setIsLoadingModels(true);
+    try {
+      let names: string[];
+      try {
+        names = await invoke<string[]>('list_ollama_models');
+      } catch {
+        // Browser-only dev (no Tauri shell): ask Ollama directly.
+        names = await fetchOllamaModelsViaHttp();
+      }
+      setAvailableModels(names);
+      setModelsError(undefined);
+      if (names.length > 0) {
+        setModel((current) => (names.includes(current) ? current : names[0]));
+      }
+    } catch {
+      setModelsError(OLLAMA_UNREACHABLE_MESSAGE);
+    } finally {
+      setIsLoadingModels(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshModels();
+  }, [refreshModels]);
 
   const nodesRef = useRef(nodes);
   useEffect(() => {
@@ -225,11 +241,10 @@ export const CanvasProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
       try {
         const payload: LLMRequestPayload = {
-          provider: selectedProvider,
+          provider: 'Ollama',
           model: activeModel,
           prompt,
           generationId,
-          apiKey: apiKey || undefined,
         };
         const result = await invoke<ScreenGenerationOutput>('generate_screen_layout', {
           request: payload,
@@ -255,7 +270,7 @@ export const CanvasProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         cancelledRef.current.delete(generationId);
       }
     },
-    [selectedProvider, activeModel, apiKey, updateScreenNode],
+    [activeModel, updateScreenNode],
   );
 
   const cancelScreenGeneration = useCallback((nodeId: string) => {
@@ -269,11 +284,6 @@ export const CanvasProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       updateScreenNode(nodeId, { isGenerating: false, generationError: 'Generation cancelled' });
     }
   }, [updateScreenNode]);
-
-  const setProvider = useCallback((provider: ProviderType) => {
-    setProviderState(provider);
-    setModel(defaultModelFor(provider));
-  }, []);
 
   const onNodesChange: OnNodesChange = useCallback(
     (changes) => setNodes((nds) => applyNodeChanges(changes, nds)),
@@ -441,15 +451,15 @@ export const CanvasProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         nodes,
         edges,
         selectedEdgeId,
-        selectedProvider,
         activeModel,
-        apiKey,
+        availableModels,
+        isLoadingModels,
+        modelsError,
+        refreshModels,
         onNodesChange,
         onEdgesChange,
         onConnect,
-        setProvider,
         setModel,
-        setApiKey,
         selectEdge,
         updateEdgeInteraction,
         removeEdge,

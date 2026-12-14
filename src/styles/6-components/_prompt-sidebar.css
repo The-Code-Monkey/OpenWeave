@@ -1,0 +1,132 @@
+.c-prompt-sidebar {
+  flex: 0 0 var(--sidebar-width);
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-lg);
+  height: 100%;
+  padding: var(--spacing-lg);
+  background-color: var(--color-bg-surface);
+  border-left: 1px solid var(--color-border);
+  overflow-y: auto;
+}
+
+.c-prompt-sidebar__title {
+  font-size: var(--font-size-lg);
+  font-weight: 700;
+  color: var(--color-text-primary);
+}
+
+.c-prompt-sidebar__subtitle {
+  margin-top: var(--spacing-xs);
+  font-size: var(--font-size-sm);
+  color: var(--color-text-secondary);
+}
+
+.c-prompt-sidebar__field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-xs);
+}
+
+.c-prompt-sidebar__label {
+  font-size: var(--font-size-sm);
+  font-weight: 600;
+  color: var(--color-text-primary);
+}
+
+.c-prompt-sidebar__model-row {
+  display: flex;
+  gap: var(--spacing-xs);
+}
+
+.c-prompt-sidebar__select {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 40px;
+  padding: 0 var(--spacing-sm);
+  background-color: var(--color-bg-surface-elevated);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  color: var(--color-text-primary);
+  font: inherit;
+  font-size: var(--font-size-sm);
+}
+
+.c-prompt-sidebar__refresh {
+  flex: 0 0 auto;
+  width: 40px;
+  height: 40px;
+  font-size: var(--font-size-base);
+  color: var(--color-text-secondary);
+  background-color: transparent;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+
+.c-prompt-sidebar__refresh:hover:not(:disabled) {
+  color: var(--color-text-primary);
+  border-color: var(--color-accent-primary);
+}
+
+.c-prompt-sidebar__refresh:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.c-prompt-sidebar__hint {
+  font-size: var(--font-size-sm);
+  color: var(--color-text-secondary);
+}
+
+.c-prompt-sidebar__hint--error {
+  color: #ef4444;
+}
+
+.c-prompt-sidebar__compose {
+  position: relative;
+  display: flex;
+}
+
+.c-prompt-sidebar__textarea {
+  flex: 1 1 auto;
+  width: 100%;
+  min-height: 120px;
+  padding: var(--spacing-sm);
+  padding-bottom: 44px;
+  background-color: var(--color-bg-surface-elevated);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  color: var(--color-text-primary);
+  font: inherit;
+  font-size: var(--font-size-sm);
+  resize: vertical;
+}
+
+.c-prompt-sidebar__send {
+  position: absolute;
+  right: var(--spacing-sm);
+  bottom: var(--spacing-sm);
+  width: 32px;
+  height: 32px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: var(--font-size-base);
+  font-weight: 700;
+  line-height: 1;
+  color: var(--color-text-primary);
+  background-color: var(--color-accent-primary);
+  border: none;
+  border-radius: 50%;
+  cursor: pointer;
+}
+
+.c-prompt-sidebar__send:hover:not(:disabled) {
+  background-color: var(--color-accent-hover);
+}
+
+.c-prompt-sidebar__send:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
