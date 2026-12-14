@@ -31,7 +31,6 @@ export const InfiniteCanvas: React.FC = () => {
         nodeTypes={nodeTypes}
         edgeTypes={edgeTypes}
         fitView
-        proOptions={{ hideAttribution: true }}
         minZoom={0.2}
         maxZoom={2}
       >
