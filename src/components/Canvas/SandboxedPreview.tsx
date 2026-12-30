@@ -1,11 +1,19 @@
 import React, { useMemo } from 'react';
 
 export const SandboxedPreview: React.FC<{ htmlCode: string }> = ({ htmlCode }) => {
+  // The sandbox's opaque origin isolates the preview from the host but does
+  // not by itself block outbound requests. The CSP keeps model-generated
+  // fragments local-only: no network connections or external assets, with
+  // only inline styles/scripts and data: images/fonts allowed.
   const srcDoc = useMemo(() => {
     return `<!DOCTYPE html>
 <html>
   <head>
     <meta charset="UTF-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; font-src data:;"
+    />
     <style>
       :root {
         --color-bg: #ffffff;

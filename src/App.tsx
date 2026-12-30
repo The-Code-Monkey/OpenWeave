@@ -9,6 +9,9 @@ import {
 
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 
+const DESIGN_NOT_PERSISTED_MESSAGE =
+  'Storage is full or unavailable — DESIGN.md is active for this session but was not saved to disk and will be lost on reload.';
+
 const readAsDataUrl = (file: File): Promise<string> =>
   new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -34,6 +37,8 @@ const PromptSidebar: React.FC = () => {
     projectImages,
     addProjectImages,
     removeProjectImage,
+    imagesStorageError,
+    canvasStorageError,
   } = useCanvas();
   const [prompt, setPrompt] = useState('');
   const [designBrief, setDesignBrief] = useState('');
@@ -48,6 +53,10 @@ const PromptSidebar: React.FC = () => {
   const [acceptedDraft, setAcceptedDraft] = useState('');
   const designInputRef = useRef<HTMLInputElement>(null);
   const imageInputRef = useRef<HTMLInputElement>(null);
+  // Ownership token for the draft text: each operation that replaces the draft
+  // (generation, file read, paste, manual edit) claims it, so a superseded
+  // operation can never overwrite a newer draft with stale progress/output.
+  const designOpRef = useRef(0);
 
   const draftProblems = draft !== null ? validateDesignDocument(draft) : [];
   const acceptedProblems = validateDesignDocument(acceptedDraft);
@@ -69,16 +78,19 @@ const PromptSidebar: React.FC = () => {
   const handleGenerateDesign = async (briefText: string) => {
     const text = briefText.trim();
     if (!text || isGeneratingDesign) return;
+    const operation = ++designOpRef.current;
     setDesignBrief(text);
     setIsGeneratingDesign(true);
     setDesignError(undefined);
     setDraft('');
     setDraftSource('generated');
     try {
-      const document = await generateDesignDocument(text, (progress) => setDraft(progress));
-      setDraft(document);
+      const document = await generateDesignDocument(text, (progress) => {
+        if (designOpRef.current === operation) setDraft(progress);
+      });
+      if (designOpRef.current === operation) setDraft(document);
     } catch (err) {
-      setDesignError(String(err));
+      if (designOpRef.current === operation) setDesignError(String(err));
     } finally {
       setIsGeneratingDesign(false);
     }
@@ -98,12 +110,17 @@ const PromptSidebar: React.FC = () => {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
+    const operation = ++designOpRef.current;
     try {
-      setDraft(await file.text());
+      const text = await file.text();
+      // A newer draft operation may have started while the file was reading.
+      if (designOpRef.current !== operation) return;
+      setDraft(text);
       setDraftSource('user');
       setShowPaste(false);
       setDesignError(undefined);
     } catch {
+      if (designOpRef.current !== operation) return;
       setDesignError('Could not read that file.');
     }
   };
@@ -130,6 +147,7 @@ const PromptSidebar: React.FC = () => {
 
   const handleUseOwn = () => {
     if (!pasteText.trim()) return;
+    designOpRef.current += 1;
     setDraft(pasteText);
     setDraftSource('user');
     setShowPaste(false);
@@ -138,8 +156,12 @@ const PromptSidebar: React.FC = () => {
 
   const handleAcceptDraft = () => {
     if (draft === null || draftProblems.length > 0) return;
-    acceptDesignDocument(draft, draftSource);
-    setDraft(null);
+    if (acceptDesignDocument(draft, draftSource)) {
+      setDraft(null);
+    } else {
+      // Keep the draft so the edit is not lost, and report what committed.
+      setDesignError(DESIGN_NOT_PERSISTED_MESSAGE);
+    }
   };
 
   const openAcceptedDesign = () => {
@@ -149,8 +171,12 @@ const PromptSidebar: React.FC = () => {
 
   const handleSaveAccepted = () => {
     if (!designDocument || acceptedProblems.length > 0) return;
-    acceptDesignDocument(acceptedDraft, designDocument.source);
-    setIsViewingDesign(false);
+    if (acceptDesignDocument(acceptedDraft, designDocument.source)) {
+      setIsViewingDesign(false);
+    } else {
+      // Keep the editor open so the edit is not lost, and report what committed.
+      setDesignError(DESIGN_NOT_PERSISTED_MESSAGE);
+    }
   };
 
   const handleReplaceDesign = () => {
@@ -233,7 +259,10 @@ const PromptSidebar: React.FC = () => {
             value={draft}
             rows={14}
             spellCheck={false}
-            onChange={(e) => setDraft(e.target.value)}
+            onChange={(e) => {
+              designOpRef.current += 1;
+              setDraft(e.target.value);
+            }}
           />
           {draftProblems.length > 0 && (
             <ul className="c-prompt-sidebar__problems" role="alert">
@@ -361,6 +390,17 @@ const PromptSidebar: React.FC = () => {
             </div>
           ))}
         </div>
+      )}
+
+      {imagesStorageError && (
+        <p className="c-prompt-sidebar__error" role="alert">
+          {imagesStorageError}
+        </p>
+      )}
+      {canvasStorageError && (
+        <p className="c-prompt-sidebar__error" role="alert">
+          {canvasStorageError}
+        </p>
       )}
 
       <div className="c-prompt-sidebar__compose">

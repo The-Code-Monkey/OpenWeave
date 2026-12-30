@@ -97,11 +97,13 @@ export interface CanvasContextType {
     onProgress?: (text: string) => void,
   ) => Promise<string>;
   cancelDesignGeneration: () => void;
-  acceptDesignDocument: (content: string, source: DesignSource) => void;
+  acceptDesignDocument: (content: string, source: DesignSource) => boolean;
   clearDesignDocument: () => void;
   projectImages: ProjectImage[];
   addProjectImages: (images: { name: string; dataUrl: string }[]) => void;
   removeProjectImage: (id: string) => void;
+  imagesStorageError?: string;
+  canvasStorageError?: string;
 }
 
 const CanvasContext = createContext<CanvasContextType | undefined>(undefined);
@@ -156,6 +158,8 @@ export const CanvasProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const [isLoadingModels, setIsLoadingModels] = useState(false);
   const [modelsError, setModelsError] = useState<string | undefined>(undefined);
   const modelScanIdRef = useRef(0);
+  const [imagesStorageError, setImagesStorageError] = useState<string | undefined>(undefined);
+  const [canvasStorageError, setCanvasStorageError] = useState<string | undefined>(undefined);
 
   const refreshModels = useCallback(async () => {
     const scanId = ++modelScanIdRef.current;
@@ -206,8 +210,13 @@ export const CanvasProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           edges: edges.map(sanitizeEdge),
         };
         localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
+        setCanvasStorageError(undefined);
       } catch {
-        // Storage can be unavailable in restricted webviews; the canvas still works in memory.
+        // Storage can be unavailable or full; the canvas still works in memory,
+        // but the user must know unsaved work will not survive a reload.
+        setCanvasStorageError(
+          'Canvas changes could not be saved — storage is full or unavailable. Reloading restores the last saved canvas.',
+        );
       }
     }, 250);
 
@@ -516,7 +525,13 @@ export const CanvasProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       ).catch(() => () => {});
 
       try {
-        return await invoke<string>('generate_design_document', {
+        // Cancel may have been requested while `listen()` was still pending;
+        // the backend only learns of a cancellation once the request is
+        // registered, so reject here instead of starting the generation.
+        if (cancelledRef.current.has(generationId)) {
+          throw new Error('Generation cancelled');
+        }
+        const document = await invoke<string>('generate_design_document', {
           request: {
             provider: 'Ollama',
             model: activeModel,
@@ -528,6 +543,12 @@ export const CanvasProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             })(),
           } satisfies LLMRequestPayload,
         });
+        // A cancel landing after the check above can still be missed by the
+        // backend when the command had not registered yet; drop the document.
+        if (cancelledRef.current.has(generationId)) {
+          throw new Error('Generation cancelled');
+        }
+        return document;
       } finally {
         try {
           unlisten();
@@ -537,6 +558,7 @@ export const CanvasProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         if (designGenerationIdRef.current === generationId) {
           designGenerationIdRef.current = null;
         }
+        cancelledRef.current.delete(generationId);
       }
     },
     [activeModel, projectImages],
@@ -547,8 +569,13 @@ export const CanvasProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     setProjectImages(images);
     try {
       localStorage.setItem(PROJECT_IMAGES_KEY, serializeProjectImages(images));
+      setImagesStorageError(undefined);
     } catch {
-      // Ignore unavailable/full storage; images stay in memory.
+      // Storage can be unavailable or full; images stay in memory, but
+      // additions and removals are not persisted and must be reported.
+      setImagesStorageError(
+        'Project images could not be saved — storage is full or unavailable. Changes are used in this session but lost on reload.',
+      );
     }
   }, []);
 
@@ -574,22 +601,31 @@ export const CanvasProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const cancelDesignGeneration = useCallback(() => {
     const generationId = designGenerationIdRef.current;
     if (!generationId) return;
+    // Record the cancellation locally: the backend may not have registered the
+    // generation yet (e.g. while the chunk listener is still being set up).
+    cancelledRef.current.add(generationId);
     invoke('cancel_generation', { generationId }).catch(() => {});
   }, []);
 
-  const acceptDesignDocument = useCallback((content: string, source: DesignSource) => {
-    const doc: DesignDocument = {
-      content,
-      source,
-      updatedAt: new Date().toISOString(),
-    };
-    setDesignDocumentState(doc);
-    try {
-      localStorage.setItem(DESIGN_STORAGE_KEY, serializeDesignDocument(doc));
-    } catch {
-      // Storage can be unavailable in restricted webviews; keep it in memory.
-    }
-  }, []);
+  const acceptDesignDocument = useCallback(
+    (content: string, source: DesignSource): boolean => {
+      const doc: DesignDocument = {
+        content,
+        source,
+        updatedAt: new Date().toISOString(),
+      };
+      setDesignDocumentState(doc);
+      try {
+        localStorage.setItem(DESIGN_STORAGE_KEY, serializeDesignDocument(doc));
+        return true;
+      } catch {
+        // Storage can be unavailable in restricted webviews; keep it in memory
+        // and report that the document was not persisted.
+        return false;
+      }
+    },
+    [],
+  );
 
   const clearDesignDocument = useCallback(() => {
     setDesignDocumentState(null);
@@ -636,6 +672,8 @@ export const CanvasProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         projectImages,
         addProjectImages,
         removeProjectImage,
+        imagesStorageError,
+        canvasStorageError,
       }}
     >
       {children}

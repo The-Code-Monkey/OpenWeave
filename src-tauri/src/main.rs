@@ -93,7 +93,19 @@ async fn stream_provider_text(
         .json(&payload);
     let builder = ai::apply_auth(builder, request);
 
-    let response = match builder.send().await {
+    // Cancellation must also end a request that is still waiting for the
+    // provider to send headers (or an error body), not only one that is
+    // already streaming; otherwise Cancel leaves the command pending until
+    // the provider stalls out.
+    let response = tokio::select! {
+        biased;
+        _ = cancel_rx.wait_for(|v| *v) => {
+            cleanup(registry);
+            return Err(format!("Generation cancelled: {generation_id}"));
+        }
+        sent = builder.send() => sent,
+    };
+    let response = match response {
         Ok(response) => response,
         Err(e) => {
             cleanup(registry);
@@ -103,7 +115,14 @@ async fn stream_provider_text(
     let status = response.status();
 
     if !status.is_success() {
-        let raw_text = response.text().await.unwrap_or_default();
+        let raw_text = tokio::select! {
+            biased;
+            _ = cancel_rx.wait_for(|v| *v) => {
+                cleanup(registry);
+                return Err(format!("Generation cancelled: {generation_id}"));
+            }
+            text = response.text() => text.unwrap_or_default(),
+        };
         cleanup(registry);
         return Err(format!("Provider returned {status}: {raw_text}"));
     }
