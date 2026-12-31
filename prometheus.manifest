@@ -1,0 +1,13 @@
+# prometheus.manifest
+# List one GitHub skill source per line. Lines starting with # are ignored.
+#
+# Formats:
+#   owner/repo@skill-name
+#   owner/repo@skill-name@v1.0.0
+#   owner/repo
+#
+# Examples:
+# DietrichGebert/ponytail@ponytail
+# JuliusBrussee/caveman@caveman
+
+DietrichGebert/ponytail@ponytail@v5.4.0
