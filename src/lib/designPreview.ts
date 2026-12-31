@@ -5,6 +5,8 @@
  * the accepted DESIGN.md is simply poured into a fixed template.
  */
 
+import { parseFlowEntries, stripYamlComment } from './designDocument';
+
 export interface DesignTokenEntry {
   name: string;
   value: string;
@@ -61,7 +63,7 @@ export const parseDesignFrontmatter = (content: string): ParsedDesign => {
     rounded: [],
     motion: [],
   };
-  const lines = content.split('\n');
+  const lines = content.replace(/\r\n?/g, '\n').split('\n');
   const open = lines.findIndex((l) => l.trim() !== '');
   if (open < 0 || lines[open].trim() !== '---') return parsed;
   const close = lines.findIndex((l, i) => i > open && l.trim() === '---');
@@ -86,7 +88,7 @@ export const parseDesignFrontmatter = (content: string): ParsedDesign => {
     const match = /^([A-Za-z][\w-]*)\s*:\s*(.*)$/.exec(line.trim());
     if (!match) continue;
     const [, key, rawValue] = match;
-    const value = unquote(rawValue);
+    const value = unquote(stripYamlComment(rawValue));
 
     if (indent === 0) {
       flushType();
@@ -94,6 +96,28 @@ export const parseDesignFrontmatter = (content: string): ParsedDesign => {
       section = key;
       if (key === 'name' && value) parsed.name = value;
       if (key === 'description') parsed.description = value;
+      // Single-line flow mapping: `colors: {primary: "#111111"}`.
+      if (value.startsWith('{')) {
+        for (const [flowKey, flowValue] of parseFlowEntries(rawValue)) {
+          const decoded = unquote(stripYamlComment(flowValue));
+          if (!decoded) continue;
+          if (section === 'colors') parsed.colors.push({ name: flowKey, value: decoded });
+          else if (section === 'spacing') parsed.spacing.push({ name: flowKey, value: decoded });
+          else if (section === 'rounded') parsed.rounded.push({ name: flowKey, value: decoded });
+        }
+      }
+      continue;
+    }
+    if (section === 'colors' || section === 'spacing' || section === 'rounded') {
+      // Token sections take scalar children at any indent: the validator
+      // accepts any consistent child indentation, not just two spaces.
+      const list =
+        section === 'colors'
+          ? parsed.colors
+          : section === 'spacing'
+            ? parsed.spacing
+            : parsed.rounded;
+      list.push({ name: key, value });
       continue;
     }
     if (indent === 2) {

@@ -12,8 +12,27 @@ const LOCALIZED_NOUN =
 const CSS_TWEAK =
   /\b(font-size|font-weight|colour|color|background|padding|margin|spacing|bigger|smaller|larger|bold|uppercase|lowercase|italic|rounded|border|shadow)\b/i;
 
-export const isLocalizedEdit = (instruction: string): boolean =>
-  LOCALIZED_NOUN.test(instruction) || CSS_TWEAK.test(instruction);
+const WHOLE_PAGE_SCOPE = /\b(entire|whole|full)\s+(page|site|screen|layout)\b/i;
+
+// Page regions the splicer replaces one at a time; two or more distinct
+// regions in one instruction need a full regeneration instead.
+const REGION_PATTERNS = [
+  /\bheader\b/i,
+  /\bfooter\b/i,
+  /\bsidebar\b/i,
+  /\b(nav|navigation|menu)\b/i,
+  /\bmain\b/i,
+  /\bhero\b/i,
+  /\bsection\b/i,
+  /\bform\b/i,
+  /\btable\b/i,
+];
+
+export const isLocalizedEdit = (instruction: string): boolean => {
+  if (WHOLE_PAGE_SCOPE.test(instruction)) return false;
+  if (REGION_PATTERNS.filter((re) => re.test(instruction)).length >= 2) return false;
+  return LOCALIZED_NOUN.test(instruction) || CSS_TWEAK.test(instruction);
+};
 
 /**
  * Best-guess selector for the element a localized instruction targets,
@@ -99,19 +118,35 @@ export const spliceFragment = (currentHtml: string, fragmentHtml: string): strin
   );
 
   let target: Element | null = null;
-  let bestScore = -1;
-  for (const candidate of doc.querySelectorAll(first.tagName.toLowerCase())) {
-    const candidateClasses = new Set(
-      (typeof candidate.className === 'string' ? candidate.className : '')
-        .split(/\s+/)
-        .filter(Boolean),
+  if (first.getAttribute('id')?.trim()) {
+    // An exact id match identifies the element; a missing or duplicated id
+    // leaves the target ambiguous, so reject rather than guess.
+    const matches = [...doc.querySelectorAll(first.tagName.toLowerCase())].filter(
+      (el) => el.getAttribute('id') === first.getAttribute('id')?.trim(),
     );
-    let score = 0;
-    for (const cls of firstClasses) if (candidateClasses.has(cls)) score++;
-    if (score > bestScore) {
-      bestScore = score;
-      target = candidate;
+    target = matches.length === 1 ? matches[0] : null;
+  } else {
+    let bestScore = -1;
+    const best: Element[] = [];
+    for (const candidate of doc.querySelectorAll(first.tagName.toLowerCase())) {
+      const candidateClasses = new Set(
+        (typeof candidate.className === 'string' ? candidate.className : '')
+          .split(/\s+/)
+          .filter(Boolean),
+      );
+      let score = 0;
+      for (const cls of firstClasses) if (candidateClasses.has(cls)) score++;
+      if (score > bestScore) {
+        bestScore = score;
+        best.length = 0;
+        best.push(candidate);
+      } else if (score === bestScore) {
+        best.push(candidate);
+      }
     }
+    // Tied candidates are ambiguous: replacing the first one could hit the
+    // wrong element, so reject the edit instead.
+    target = best.length === 1 ? best[0] : null;
   }
   if (!target) return null;
 

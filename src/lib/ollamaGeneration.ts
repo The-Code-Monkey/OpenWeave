@@ -110,13 +110,11 @@ export const consolidateStyles = (html: string): string => {
   });
   if (styles.length === 0) return html;
   // Split into top-level rules by brace matching so nested blocks
-  // (@media etc.) stay intact; dedupe identical rules.
-  const seen = new Set<string>();
-  const rules: string[] = [];
+  // (@media etc.) stay intact.
+  const segments: string[] = [];
   for (const css of styles) {
     let depth = 0;
     let start = 0;
-    const segments: string[] = [];
     for (let i = 0; i < css.length; i++) {
       if (css[i] === '{') depth++;
       else if (css[i] === '}') {
@@ -128,13 +126,18 @@ export const consolidateStyles = (html: string): string => {
       }
     }
     if (css.slice(start).trim()) segments.push(css.slice(start));
-    for (const segment of segments) {
-      const rule = segment.trim();
-      if (!rule || seen.has(rule)) continue;
-      seen.add(rule);
-      rules.push(rule);
-    }
   }
+  // Keep the LAST occurrence of a repeated rule: retaining the first would
+  // let an earlier rule win the cascade after a style-only edit re-applies it.
+  const rules: string[] = [];
+  const emitted = new Set<string>();
+  for (let i = segments.length - 1; i >= 0; i -= 1) {
+    const rule = segments[i].trim();
+    if (!rule || emitted.has(rule)) continue;
+    emitted.add(rule);
+    rules.push(rule);
+  }
+  rules.reverse();
   const body = rest.trim();
   return rules.length > 0 ? `<style>${rules.join('')}</style>\n${body}` : body;
 };
@@ -161,7 +164,11 @@ const decodeEntities = (text: string): string =>
     .replace(/&nbsp;/g, ' ')
     .replace(/&#(\d+);/g, (_, digits: string) => {
       const code = Number(digits);
-      return Number.isInteger(code) ? String.fromCharCode(code) : _;
+      // fromCharCode truncates above 0xFFFF; validate the code point range.
+      return Number.isInteger(code) && code >= 0 && code <= 0x10ffff &&
+        !(code >= 0xd800 && code <= 0xdfff)
+        ? String.fromCodePoint(code)
+        : _;
     });
 
 /** Mirrors `derive_title` in the Rust backend (first h1, then h2, then title, then prompt). */
@@ -226,7 +233,22 @@ export const streamGenerateViaHttp = async ({
     if (signal?.aborted) throw new Error('Generation cancelled');
     throw new Error(OLLAMA_UNREACHABLE_MESSAGE);
   }
-  if (!response.ok || !response.body) throw new Error(OLLAMA_UNREACHABLE_MESSAGE);
+  if (!response.ok) {
+    // A reachable server can still reject the request: report its status and
+    // error body instead of blaming the connection.
+    let detail = '';
+    try {
+      detail = (await response.text()).trim().slice(0, 300);
+    } catch {
+      // Body unreadable; report the status alone.
+    }
+    throw new Error(
+      detail
+        ? `Ollama returned ${response.status}: ${detail}`
+        : `Ollama returned ${response.status}.`,
+    );
+  }
+  if (!response.body) throw new Error('Ollama returned an empty response.');
 
   const reader = response.body.getReader();
   const decoder = new TextDecoder();

@@ -128,7 +128,10 @@ async fn stream_provider_text(
     }
 
     let mut stream = response.bytes_stream();
-    let mut buffer = String::new();
+    // Accumulate raw bytes: decoding each chunk on its own replaces characters
+    // split across chunk boundaries with U+FFFD. UTF-8 continuation bytes never
+    // equal '\n', so splitting the byte buffer on newlines is safe.
+    let mut buffer: Vec<u8> = Vec::new();
     let mut generated = String::new();
     let mut cancelled = false;
 
@@ -149,10 +152,11 @@ async fn stream_provider_text(
                 return Err(e.to_string());
             }
         };
-        buffer.push_str(&String::from_utf8_lossy(&bytes));
+        buffer.extend_from_slice(&bytes);
 
-        while let Some(newline) = buffer.find('\n') {
-            let line: String = buffer.drain(..=newline).collect();
+        while let Some(newline) = buffer.iter().position(|b| *b == b'\n') {
+            let line_bytes: Vec<u8> = buffer.drain(..=newline).collect();
+            let line = String::from_utf8_lossy(&line_bytes);
             if let Some(delta) = ai::parse_stream_line(request.provider, &line) {
                 if !delta.is_empty() {
                     generated.push_str(&delta);
@@ -174,7 +178,8 @@ async fn stream_provider_text(
         return Err(format!("Generation cancelled: {generation_id}"));
     }
 
-    if let Some(delta) = ai::parse_stream_line(request.provider, &buffer) {
+    let remainder = String::from_utf8_lossy(&buffer);
+    if let Some(delta) = ai::parse_stream_line(request.provider, &remainder) {
         if !delta.is_empty() {
             generated.push_str(&delta);
         }

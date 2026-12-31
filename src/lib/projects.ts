@@ -10,8 +10,14 @@ export interface ProjectMeta {
 }
 
 export const PROJECTS_KEY = 'openweave.projects.v1';
+const MIGRATION_KEY = 'openweave.migrated.v1';
+
+/** Session-only project list for when storage writes fail; null when storage
+ * is authoritative. */
+let memoryProjects: ProjectMeta[] | null = null;
 
 export const loadProjects = (): ProjectMeta[] => {
+  if (memoryProjects) return memoryProjects;
   try {
     const raw = localStorage.getItem(PROJECTS_KEY);
     if (!raw) return [];
@@ -32,8 +38,11 @@ export const loadProjects = (): ProjectMeta[] => {
 export const saveProjects = (projects: ProjectMeta[]): void => {
   try {
     localStorage.setItem(PROJECTS_KEY, JSON.stringify(projects));
+    memoryProjects = null;
   } catch {
-    // Storage unavailable/full: projects still work in memory for the session.
+    // Storage unavailable/full: keep the session's list in memory so callers
+    // still see the projects they created or renamed this session.
+    memoryProjects = projects;
   }
 };
 
@@ -69,14 +78,25 @@ export const ensureInitialProject = (): { projects: ProjectMeta[]; activeId: str
   if (projects.length === 0) {
     const id = crypto.randomUUID();
     const now = Date.now();
-    const legacyCopies: Array<[string, string]> = [
-      [STORAGE_KEY, canvasKeyForProject(id)],
-      [DESIGN_STORAGE_KEY, designKeyForProject(id)],
-      [PROJECT_IMAGES_KEY, imagesKeyForProject(id)],
-    ];
-    for (const [from, to] of legacyCopies) {
-      const value = localStorage.getItem(from);
-      if (value !== null) localStorage.setItem(to, value);
+    try {
+      // Record the migration once: the legacy keys outlive it, so an
+      // intentionally emptied project list must not re-import the old
+      // workspace on every reload.
+      if (localStorage.getItem(MIGRATION_KEY) !== '1') {
+        const legacyCopies: Array<[string, string]> = [
+          [STORAGE_KEY, canvasKeyForProject(id)],
+          [DESIGN_STORAGE_KEY, designKeyForProject(id)],
+          [PROJECT_IMAGES_KEY, imagesKeyForProject(id)],
+        ];
+        for (const [from, to] of legacyCopies) {
+          const value = localStorage.getItem(from);
+          if (value !== null) localStorage.setItem(to, value);
+        }
+        localStorage.setItem(MIGRATION_KEY, '1');
+      }
+    } catch {
+      // Storage blocked or full: carry on without the legacy copy rather than
+      // failing app startup; the legacy keys stay for a later attempt.
     }
     projects = [{ id, name: deriveLegacyProjectName(), createdAt: now, updatedAt: now }];
     saveProjects(projects);

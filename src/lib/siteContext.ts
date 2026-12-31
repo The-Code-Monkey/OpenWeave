@@ -30,13 +30,14 @@ export const extractSiteContext = (
       if (!html.trim()) continue;
       const doc = new DOMParser().parseFromString(html, 'text/html');
 
+      // Explicit brand markup names the site; an ordinary page heading
+      // ("Contact us") does not, so it is only a last resort.
       const owner =
-        clean(doc.querySelector('h1')?.textContent) ||
         clean(
           doc.querySelector(
-            'header [class*="brand" i], header [class*="logo" i], nav [class*="brand" i]',
+            'header [class*="brand" i], header [class*="logo" i], nav [class*="brand" i], nav [class*="logo" i]',
           )?.textContent,
-        );
+        ) || clean(doc.querySelector('h1')?.textContent);
       if (owner) lines.push(`- Site owner/brand: ${owner}`);
 
       const navLinks = unique([

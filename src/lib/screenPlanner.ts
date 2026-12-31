@@ -59,7 +59,8 @@ export const planScreens = (rawPrompt: string): PlannedScreen[] => {
     }
   }
 
-  if (/\bpages?\s*\.?\s*$/i.test(prompt)) {
+  const trailingPages = /\bpages\s*\.?\s*$/i.test(prompt);
+  if (/\bpage\s*\.?\s*$/i.test(prompt)) {
     const body = prompt
       .replace(/\bpages?\s*\.?\s*$/i, '')
       .replace(/^(please\s+)?(make|create|generate|build)(\s+me)?\s+/i, '')
@@ -68,11 +69,27 @@ export const planScreens = (rawPrompt: string): PlannedScreen[] => {
       .split(/,|\s+and\s+/i)
       .map((p) => p.trim().replace(/^the\s+/i, '').replace(/\s+/g, ' '))
       .filter(Boolean);
+    // A bare "and" inside one phrase ("terms and conditions page") is not a
+    // page list: require a trailing plural or a page noun inside a segment.
+    const namesPages = parts.some((p) => /\bpage\b/i.test(p));
     if (
       parts.length >= 2 &&
       parts.length <= 6 &&
-      parts.every((p) => p.split(/\s+/).length <= 4)
+      parts.every((p) => p.split(/\s+/).length <= 4) &&
+      (trailingPages || namesPages)
     ) {
+      // Distributive lists ("mobile contact and gallery pages") share leading
+      // modifiers: carry them into every plan's prompt so no page loses them.
+      if (trailingPages && !namesPages) {
+        const lens = parts.map((p) => p.split(/\s+/).length);
+        const excess = lens[0] - Math.min(...lens.slice(1));
+        if (excess > 0) {
+          const words = parts[0].split(/\s+/);
+          const shared = words.slice(0, excess).join(' ');
+          const names = [words.slice(excess).join(' '), ...parts.slice(1)];
+          return names.map((p) => ({ prompt: asPagePrompt(`${shared} ${p}`) }));
+        }
+      }
       return parts.map((p) => ({ prompt: asPagePrompt(p) }));
     }
   }

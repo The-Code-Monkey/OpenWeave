@@ -40,7 +40,9 @@ export const serializeDesignDocument = (doc: DesignDocument): string =>
  */
 export const validateDesignDocument = (content: string): string[] => {
   const problems: string[] = [];
-  const lines = content.split('\n');
+  // Normalize Windows line endings: a trailing \r defeats the end-anchored
+  // front-matter matches below.
+  const lines = content.replace(/\r\n?/g, '\n').split('\n');
 
   const firstContentLine = lines.findIndex((l) => l.trim() !== '');
   const hasFrontmatterOpen = firstContentLine >= 0 && lines[firstContentLine].trim() === '---';
@@ -101,14 +103,18 @@ export const validateDesignDocument = (content: string): string[] => {
   let inFence = false;
   for (let index = 0; index < lines.length; index += 1) {
     const line = lines[index];
+    const withinFrontmatter =
+      hasFrontmatterOpen &&
+      (frontmatterClose === -1 ? index > firstContentLine : index < frontmatterClose);
+    // Front-matter lines are YAML, not body: skip them before touching the
+    // fence state, so backticks inside a YAML block scalar cannot flip it
+    // and hide the real sections.
+    if (withinFrontmatter) continue;
     if (/^\s*(`{3,}|~{3,})/.test(line)) {
       inFence = !inFence;
       continue;
     }
-    const withinFrontmatter =
-      hasFrontmatterOpen &&
-      (frontmatterClose === -1 ? index > firstContentLine : index < frontmatterClose);
-    if (withinFrontmatter || inFence) continue;
+    if (inFence) continue;
     const heading = line.match(/^##\s+(.+?)\s*$/)?.[1].toLowerCase();
     if (heading) headings.push(heading);
   }
@@ -134,15 +140,53 @@ const unquote = (value: string): string => {
     : trimmed;
 };
 
+/** Strips a trailing YAML comment outside quotes; a comment-only value becomes ''. */
+export const stripYamlComment = (raw: string): string => {
+  let inQuote: string | null = null;
+  for (let i = 0; i < raw.length; i += 1) {
+    const ch = raw[i];
+    if (inQuote) {
+      if (ch === inQuote) inQuote = null;
+    } else if (ch === '"' || ch === "'") {
+      inQuote = ch;
+    } else if (ch === '#' && (i === 0 || /\s/.test(raw[i - 1]))) {
+      return raw.slice(0, i).trim();
+    }
+  }
+  return raw.trim();
+};
+
 const kebab = (key: string): string =>
   key.replace(/([a-z0-9])([A-Z])/g, '$1-$2').toLowerCase();
 
-/** `{colors.primary}` → `var(--color-primary)`; plain values pass through. */
+/** Front-matter section heads → the CSS variable prefix buildTokenCss emits. */
+const TOKEN_HEADS: Record<string, string> = {
+  colors: 'color',
+  rounded: 'radius',
+  typography: 'type',
+};
+
+/** Typography property names → the suffixes buildTokenCss emits for them. */
+const TYPE_PROPS: Record<string, string> = {
+  fontFamily: 'family',
+  fontSize: 'size',
+  fontWeight: 'weight',
+  lineHeight: 'line',
+};
+
+/** `{colors.primary}` → `var(--color-primary)`; `{typography.body-md.fontSize}`
+ * resolves to the `--type-body-md-size` variable the builder defines; plain
+ * values pass through. */
 const resolveTokenRef = (value: string): string =>
   value.replace(/\{([\w.-]+)\}/g, (_, path: string) => {
-    const [head, ...rest] = path.split('.');
-    const mapped = { colors: 'color', rounded: 'radius' }[head] ?? head;
-    return `var(--${[mapped, ...rest].map(kebab).join('-')})`;
+    const parts = path.split('.');
+    const head = TOKEN_HEADS[parts[0]] ?? parts[0];
+    const segments = parts.slice(1).map((segment, index, all) =>
+      parts[0] === 'typography' && index === all.length - 1
+        ? (TYPE_PROPS[segment] ?? kebab(segment))
+        : kebab(segment),
+    );
+    return `var(--${[head, ...segments].join('-')})`;
   });
 
 /** Layout utilities injected with every screen, so models don't rewrite
@@ -167,7 +211,7 @@ const LAYOUT_CSS = [
  * level of nesting under typography/motion/components entries.
  */
 export const buildTokenCss = (content: string): string => {
-  const lines = content.split('\n');
+  const lines = content.replace(/\r\n?/g, '\n').split('\n');
   const open = lines.findIndex((l) => l.trim() !== '');
   if (open < 0 || lines[open].trim() !== '---') return '';
   const close = lines.findIndex((l, i) => i > open && l.trim() === '---');
@@ -192,26 +236,39 @@ export const buildTokenCss = (content: string): string => {
     const match = /^([A-Za-z][\w-]*)\s*:\s*(.*)$/.exec(line.trim());
     if (!match) continue;
     const [, key, rawValue] = match;
-    const value = unquote(rawValue);
+    const value = unquote(stripYamlComment(rawValue));
 
     if (indent === 0) {
       section = key;
       entry = '';
       closeRule();
+      // Single-line flow mapping: `colors: {primary: "#111111"}`.
+      if (value.startsWith('{')) {
+        for (const [flowKey, flowValue] of parseFlowEntries(rawValue)) {
+          const decoded = unquote(stripYamlComment(flowValue));
+          if (!decoded) continue;
+          if (section === 'colors') vars.push(`${varName(['color', flowKey])}:${decoded};`);
+          else if (section === 'spacing') vars.push(`${varName(['spacing', flowKey])}:${decoded};`);
+          else if (section === 'rounded') vars.push(`${varName(['radius', flowKey])}:${decoded};`);
+        }
+      }
       continue;
     }
     if (indent === 2) {
       entry = key;
+      if (section === 'components') {
+        closeRule();
+        currentRule = [`.${kebab(key)}{`];
+        continue;
+      }
+      if (!value) continue;
       if (section === 'colors') vars.push(`${varName(['color', key])}:${value};`);
       else if (section === 'spacing') vars.push(`${varName(['spacing', key])}:${value};`);
       else if (section === 'rounded') vars.push(`${varName(['radius', key])}:${value};`);
-      else if (section === 'components') {
-        closeRule();
-        currentRule = [`.${kebab(key)}{`];
-      }
       continue;
     }
     if (indent !== 4 || !entry) continue;
+    if (!value) continue;
     if (section === 'typography') {
       const prop =
         key === 'fontFamily' ? 'family'
@@ -236,7 +293,9 @@ export const buildTokenCss = (content: string): string => {
         if (prop === 'timing') vars.push(`${varName(['motion', entry, 'timing-function'])}:${value};`);
       }
     } else if (section === 'components' && currentRule) {
-      currentRule.push(`${kebab(key)}:${resolveTokenRef(value)};`);
+      // Design keys like `rounded` are not CSS properties; emit the real one.
+      const prop = key === 'rounded' ? 'border-radius' : kebab(key);
+      currentRule.push(`${prop}:${resolveTokenRef(value)};`);
     }
   }
   closeRule();
@@ -256,11 +315,11 @@ const hasMappingValue = (raw: string): boolean => {
 };
 
 /**
- * True when `primary` is a direct entry of a single-line flow mapping such as
- * `{primary: "#111111"}`. Nested entries like `{shades: {primary: "#1"}}` do
- * not count; a trailing comment after the closing brace is ignored.
+ * Parses a single-line YAML flow mapping (`{key: value, ...}`) into entries.
+ * Quoted values are kept verbatim; nested mappings stay part of their entry's
+ * value; a trailing comment after the closing brace is ignored.
  */
-const flowMappingHasPrimary = (flow: string): boolean => {
+export const parseFlowEntries = (flow: string): Array<[string, string]> => {
   let depth = 0;
   let end = -1;
   for (let i = 0; i < flow.length; i += 1) {
@@ -273,11 +332,22 @@ const flowMappingHasPrimary = (flow: string): boolean => {
       }
     }
   }
-  if (end === -1) return false;
-  const entries: string[] = [];
+  if (end === -1) return [];
+  const chunks: string[] = [];
   let entry = '';
   let nested = 0;
+  let inQuote: string | null = null;
   for (const ch of `${flow.slice(1, end)},`) {
+    if (inQuote) {
+      entry += ch;
+      if (ch === inQuote) inQuote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      inQuote = ch;
+      entry += ch;
+      continue;
+    }
     if (ch === '{') {
       nested += 1;
       entry += ch;
@@ -285,14 +355,25 @@ const flowMappingHasPrimary = (flow: string): boolean => {
       nested -= 1;
       entry += ch;
     } else if (ch === ',' && nested === 0) {
-      entries.push(entry);
+      chunks.push(entry);
       entry = '';
     } else {
       entry += ch;
     }
   }
-  return entries.some((candidate) => {
-    const match = /^primary:\s*(.*)$/.exec(candidate.trim());
-    return match !== null && hasMappingValue(match[1]);
+  chunks.push(entry);
+  return chunks.flatMap((raw) => {
+    const match = /^([\w-]+)\s*:\s*(.*)$/.exec(raw.trim());
+    return match ? [[match[1], match[2].trim()] as [string, string]] : [];
   });
 };
+
+/**
+ * True when `primary` is a direct entry of a single-line flow mapping such as
+ * `{primary: "#111111"}`. Nested entries like `{shades: {primary: "#1"}}` do
+ * not count; a trailing comment after the closing brace is ignored.
+ */
+const flowMappingHasPrimary = (flow: string): boolean =>
+  parseFlowEntries(flow).some(
+    ([key, value]) => key === 'primary' && hasMappingValue(value),
+  );
