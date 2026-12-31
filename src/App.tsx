@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { CanvasProvider, useCanvas } from './context/CanvasContext';
 import { InfiniteCanvas } from './components/Canvas/InfiniteCanvas';
 import { EdgeInspector } from './components/Canvas/EdgeInspector';
@@ -6,6 +6,15 @@ import {
   validateDesignDocument,
   type DesignSource,
 } from './lib/designDocument';
+import {
+  createProject,
+  deleteProject,
+  ensureInitialProject,
+  loadProjects,
+  renameProject as renameStoredProject,
+  screenCountForProject,
+  type ProjectMeta,
+} from './lib/projects';
 
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 
@@ -39,7 +48,18 @@ const PromptSidebar: React.FC = () => {
     removeProjectImage,
     imagesStorageError,
     canvasStorageError,
+    projectName,
+    renameProject,
+    nodes,
+    deselectNode,
+    chatHistory,
+    recordChat,
   } = useCanvas();
+  const chatLogRef = useRef<HTMLDivElement>(null);
+  const referencedScreens = nodes.filter((n) => n.selected);
+  const userChatHistory = chatHistory.filter((entry) => entry.role === 'user');
+  const [isRenamingProject, setIsRenamingProject] = useState(false);
+  const [draftProjectName, setDraftProjectName] = useState('');
   const [prompt, setPrompt] = useState('');
   const [designBrief, setDesignBrief] = useState('');
   const [pasteText, setPasteText] = useState('');
@@ -51,12 +71,24 @@ const PromptSidebar: React.FC = () => {
   const [designError, setDesignError] = useState<string | undefined>(undefined);
   const [isViewingDesign, setIsViewingDesign] = useState(false);
   const [acceptedDraft, setAcceptedDraft] = useState('');
+  const draftRef = useRef<HTMLTextAreaElement>(null);
   const designInputRef = useRef<HTMLInputElement>(null);
   const imageInputRef = useRef<HTMLInputElement>(null);
   // Ownership token for the draft text: each operation that replaces the draft
   // (generation, file read, paste, manual edit) claims it, so a superseded
   // operation can never overwrite a newer draft with stale progress/output.
   const designOpRef = useRef(0);
+
+  // Keep the streaming tail visible while a DESIGN.md is being generated.
+  useEffect(() => {
+    const el = draftRef.current;
+    if (el && isGeneratingDesign) el.scrollTop = el.scrollHeight;
+  }, [draft, isGeneratingDesign]);
+
+  useEffect(() => {
+    const el = chatLogRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [chatHistory]);
 
   const draftProblems = draft !== null ? validateDesignDocument(draft) : [];
   const acceptedProblems = validateDesignDocument(acceptedDraft);
@@ -66,6 +98,7 @@ const PromptSidebar: React.FC = () => {
     const text = prompt.trim();
     if (!text || isGeneratingDesign) return;
     setPrompt('');
+    recordChat('user', text);
     // Before a DESIGN.md exists, the normal composer message doubles as the
     // design brief: sending creates the DESIGN.md draft instead of a screen.
     if (!designDocument) {
@@ -89,8 +122,10 @@ const PromptSidebar: React.FC = () => {
         if (designOpRef.current === operation) setDraft(progress);
       });
       if (designOpRef.current === operation) setDraft(document);
+      recordChat('system', 'DESIGN.md draft ready — review and accept it');
     } catch (err) {
       if (designOpRef.current === operation) setDesignError(String(err));
+      recordChat('system', `DESIGN.md generation failed: ${String(err).slice(0, 160)}`);
     } finally {
       setIsGeneratingDesign(false);
     }
@@ -196,6 +231,43 @@ const PromptSidebar: React.FC = () => {
 
   return (
     <form className="c-prompt-sidebar" onSubmit={handleSubmit}>
+      <div className="c-project-bar">
+        <a className="c-project-bar__back" href="#/">
+          ← Projects
+        </a>
+        {isRenamingProject ? (
+          <input
+            className="c-project-bar__name-input"
+            value={draftProjectName}
+            autoFocus
+            onChange={(e) => setDraftProjectName(e.target.value)}
+            onBlur={() => {
+              if (draftProjectName.trim()) renameProject(draftProjectName.trim());
+              setIsRenamingProject(false);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                if (draftProjectName.trim()) renameProject(draftProjectName.trim());
+                setIsRenamingProject(false);
+              }
+              if (e.key === 'Escape') setIsRenamingProject(false);
+            }}
+          />
+        ) : (
+          <button
+            type="button"
+            className="c-project-bar__name"
+            title="Rename project"
+            onClick={() => {
+              setDraftProjectName(projectName);
+              setIsRenamingProject(true);
+            }}
+          >
+            {projectName}
+          </button>
+        )}
+      </div>
       {designDocument && (
         <div className="c-prompt-sidebar__design-bar">
           <button
@@ -254,6 +326,7 @@ const PromptSidebar: React.FC = () => {
             DESIGN.md draft
           </label>
           <textarea
+            ref={draftRef}
             id="ow-design-draft"
             className="c-prompt-sidebar__editor"
             value={draft}
@@ -264,7 +337,7 @@ const PromptSidebar: React.FC = () => {
               setDraft(e.target.value);
             }}
           />
-          {draftProblems.length > 0 && (
+          {draftProblems.length > 0 && draft.trim() && !isGeneratingDesign && (
             <ul className="c-prompt-sidebar__problems" role="alert">
               {draftProblems.map((problem) => (
                 <li key={problem}>{problem}</li>
@@ -340,6 +413,22 @@ const PromptSidebar: React.FC = () => {
         </p>
       )}
 
+      {userChatHistory.length > 0 && (
+        <div className="c-chat-history" ref={chatLogRef} aria-label="Chat history">
+          {userChatHistory.map((entry) => (
+            <div
+              key={entry.id}
+              className={`c-chat-history__entry c-chat-history__entry--${entry.role}`}
+            >
+              <span className="c-chat-history__role">
+                {entry.role === 'user' ? 'You' : 'OpenWeave'}
+              </span>
+              <span className="c-chat-history__text">{entry.text}</span>
+            </div>
+          ))}
+        </div>
+      )}
+
       <div className="c-prompt-sidebar__field">
         <div className="c-prompt-sidebar__model-row">
           <select
@@ -401,6 +490,24 @@ const PromptSidebar: React.FC = () => {
         <p className="c-prompt-sidebar__error" role="alert">
           {canvasStorageError}
         </p>
+      )}
+
+      {referencedScreens.length > 0 && (
+        <div className="c-prompt-sidebar__refs" aria-label="Referenced screens">
+          {referencedScreens.map((screen) => (
+            <span key={screen.id} className="c-prompt-sidebar__ref-pill" title={screen.data.title}>
+              <span className="c-prompt-sidebar__ref-name">{screen.data.title}</span>
+              <button
+                type="button"
+                className="c-prompt-sidebar__ref-remove"
+                aria-label={`Remove reference to ${screen.data.title}`}
+                onClick={() => deselectNode(screen.id)}
+              >
+                ×
+              </button>
+            </span>
+          ))}
+        </div>
       )}
 
       <div className="c-prompt-sidebar__compose">
@@ -500,9 +607,122 @@ const PromptSidebar: React.FC = () => {
   );
 };
 
-const App: React.FC = () => {
+type Route = { name: 'home' } | { name: 'project'; id: string };
+
+const parseRoute = (): Route => {
+  const match = window.location.hash.match(/^#\/project\/([\w-]+)/);
+  return match ? { name: 'project', id: match[1] } : { name: 'home' };
+};
+
+const ProjectHome: React.FC<{
+  projects: ProjectMeta[];
+  onCreate: (name: string) => void;
+  onDelete: (id: string) => void;
+}> = ({ projects, onCreate, onDelete }) => {
+  const [newName, setNewName] = useState('');
+  const sorted = [...projects].sort((a, b) => b.updatedAt - a.updatedAt);
   return (
-    <CanvasProvider>
+    <div className="c-project-home">
+      <div className="c-project-home__panel">
+        <h1 className="c-project-home__title">OpenWeave projects</h1>
+        <form
+          className="c-project-home__create"
+          onSubmit={(e) => {
+            e.preventDefault();
+            onCreate(newName);
+            setNewName('');
+          }}
+        >
+          <input
+            className="c-project-home__input"
+            value={newName}
+            onChange={(e) => setNewName(e.target.value)}
+            placeholder="New project name…"
+            aria-label="New project name"
+          />
+          <button type="submit" className="c-project-home__create-btn">
+            New project
+          </button>
+        </form>
+        {sorted.length === 0 ? (
+          <p className="c-project-home__empty">No projects yet — create your first one above.</p>
+        ) : (
+          <ul className="c-project-home__list">
+            {sorted.map((project) => (
+              <li key={project.id} className="c-project-home__item">
+                <a className="c-project-home__link" href={`#/project/${project.id}`}>
+                  <span className="c-project-home__name">{project.name}</span>
+                  <span className="c-project-home__meta">
+                    {screenCountForProject(project.id)} screens ·{' '}
+                    {new Date(project.updatedAt).toLocaleDateString()}
+                  </span>
+                </a>
+                <button
+                  type="button"
+                  className="c-project-home__delete"
+                  onClick={() => {
+                    if (window.confirm(`Delete "${project.name}" and all its screens?`)) {
+                      onDelete(project.id);
+                    }
+                  }}
+                >
+                  Delete
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+    </div>
+  );
+};
+
+const App: React.FC = () => {
+  const [initial] = useState(() => ensureInitialProject());
+  const [projects, setProjects] = useState<ProjectMeta[]>(initial.projects);
+  const [route, setRoute] = useState<Route>(() => parseRoute());
+
+  useEffect(() => {
+    if (!window.location.hash) {
+      window.location.hash = `#/project/${initial.activeId}`;
+    }
+    const onHashChange = () => setRoute(parseRoute());
+    window.addEventListener('hashchange', onHashChange);
+    return () => window.removeEventListener('hashchange', onHashChange);
+  }, [initial.activeId]);
+
+  const refreshProjects = () => setProjects(loadProjects());
+
+  const activeProject =
+    route.name === 'project' ? projects.find((p) => p.id === route.id) : undefined;
+
+  if (route.name !== 'project' || !activeProject) {
+    return (
+      <ProjectHome
+        projects={projects}
+        onCreate={(name) => {
+          const project = createProject(name);
+          refreshProjects();
+          window.location.hash = `#/project/${project.id}`;
+        }}
+        onDelete={(id) => {
+          deleteProject(id);
+          refreshProjects();
+        }}
+      />
+    );
+  }
+
+  return (
+    <CanvasProvider
+      key={activeProject.id}
+      projectId={activeProject.id}
+      projectName={activeProject.name}
+      onRenameProject={(name) => {
+        renameStoredProject(activeProject.id, name);
+        refreshProjects();
+      }}
+    >
       <div className="o-app">
         <InfiniteCanvas />
         <EdgeInspector />

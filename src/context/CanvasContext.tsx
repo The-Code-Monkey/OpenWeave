@@ -20,6 +20,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import {
   ScreenData,
+  ScreenDeviceType,
   LLMRequestPayload,
   ScreenGenerationOutput,
   InteractionEdgeData,
@@ -30,14 +31,37 @@ import {
   OLLAMA_UNREACHABLE_MESSAGE,
 } from '../lib/ollamaModels';
 import {
-  DESIGN_STORAGE_KEY,
+  DESIGN_MD_SYSTEM_PROMPT,
+  closeUnterminatedFrontmatter,
+  consolidateStyles,
+  deriveTitle,
+  deviceSystemPrompt,
+  extractDesignTokens,
+  isStageBoundary,
+  screenSystemPrompt,
+  streamGenerateViaHttp,
+  stripCodeFences,
+} from '../lib/ollamaGeneration';
+import { inferDeviceType, widthForDevice } from '../lib/screenSize';
+import { extractSiteContext } from '../lib/siteContext';
+import { planScreens } from '../lib/screenPlanner';
+import {
+  EDIT_SYSTEM_PROMPT,
+  buildEditPrompt,
+  cursorSelectorForInstruction,
+  isLocalizedEdit,
+  spliceFragment,
+} from '../lib/targetedEdit';
+import { buildDesignPreviewHtml, parseDesignFrontmatter } from '../lib/designPreview';
+import {
+  designKeyForProject,
   parseDesignDocument,
   serializeDesignDocument,
   type DesignDocument,
   type DesignSource,
 } from '../lib/designDocument';
 import {
-  PROJECT_IMAGES_KEY,
+  imagesKeyForProject,
   parseProjectImages,
   serializeProjectImages,
   toImagePayload,
@@ -45,12 +69,13 @@ import {
 } from '../lib/projectAssets';
 import { placementForNewScreen } from '../lib/placement';
 import {
-  STORAGE_KEY,
+  canvasKeyForProject,
   parsePersistedCanvas,
   sanitizeNode,
   sanitizeEdge,
   type PersistedCanvas,
 } from '../lib/persistence';
+import { touchProject } from '../lib/projects';
 import {
   beginGeneration,
   buildRegenerationPrompt,
@@ -104,14 +129,45 @@ export interface CanvasContextType {
   removeProjectImage: (id: string) => void;
   imagesStorageError?: string;
   canvasStorageError?: string;
+  projectId: string;
+  projectName: string;
+  renameProject: (name: string) => void;
+  deselectNode: (id: string) => void;
+  chatHistory: ChatEntry[];
+  recordChat: (role: ChatRole, text: string) => void;
 }
+
+export type ChatRole = 'user' | 'system';
+
+export interface ChatEntry {
+  id: string;
+  role: ChatRole;
+  text: string;
+  ts: number;
+}
+
+const loadChatHistory = (storageKey: string): ChatEntry[] => {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(storageKey) ?? '[]') as unknown;
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (e): e is ChatEntry =>
+        !!e &&
+        typeof e === 'object' &&
+        typeof (e as ChatEntry).text === 'string' &&
+        ((e as ChatEntry).role === 'user' || (e as ChatEntry).role === 'system'),
+    );
+  } catch {
+    return [];
+  }
+};
 
 const CanvasContext = createContext<CanvasContextType | undefined>(undefined);
 
-const loadCanvas = (): PersistedCanvas => {
+const loadCanvas = (storageKey: string): PersistedCanvas => {
   if (typeof localStorage === 'undefined') return { nodes: [], edges: [] };
   try {
-    return parsePersistedCanvas(localStorage.getItem(STORAGE_KEY));
+    return parsePersistedCanvas(localStorage.getItem(storageKey));
   } catch {
     return { nodes: [], edges: [] };
   }
@@ -120,15 +176,41 @@ const loadCanvas = (): PersistedCanvas => {
 /** Fallback shown until the local Ollama scan returns available models. */
 const DEFAULT_MODEL = 'llama3:latest';
 
+/** Preferred when installed: same family at half the context, noticeably faster. */
+const PREFERRED_MODEL = 'unsloth3.5-iq2xs-200k:latest';
+
+/** True inside the Tauri shell; a plain browser `pnpm dev` session has no
+ * `__TAURI_INTERNALS__`, and `invoke`/`listen` throw there. */
+const isTauriRuntime = (): boolean =>
+  typeof window !== 'undefined' &&
+  ('__TAURI_INTERNALS__' in window || '__TAURI__' in window);
+
+/** Backend cancellation is a no-op without a Tauri shell (nothing to cancel). */
+const cancelGenerationViaTauri = (generationId: string) => {
+  if (!isTauriRuntime()) return;
+  invoke('cancel_generation', { generationId }).catch(() => {});
+};
+
 interface RunGenerationArgs {
   nodeId: string;
   prompt: string;
   kind: GenerationKind;
+  deviceType: ScreenDeviceType;
+  titleSuffix?: string;
   previous?: ScreenSnapshot;
 }
 
-export const CanvasProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [initialCanvas] = useState(loadCanvas);
+export const CanvasProvider: React.FC<{
+  children: React.ReactNode;
+  projectId: string;
+  projectName: string;
+  onRenameProject: (name: string) => void;
+}> = ({ children, projectId, projectName, onRenameProject }) => {
+  const canvasKey = canvasKeyForProject(projectId);
+  const designKey = designKeyForProject(projectId);
+  const imagesKey = imagesKeyForProject(projectId);
+  const chatKey = `openweave.chat.${projectId}`;
+  const [initialCanvas] = useState(() => loadCanvas(canvasKey));
   const [nodes, setNodes] = useState<Node<ScreenData>[]>(initialCanvas.nodes);
   const [edges, setEdges] = useState<Edge<InteractionEdgeData>[]>(initialCanvas.edges);
   const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
@@ -137,7 +219,7 @@ export const CanvasProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const [designDocument, setDesignDocumentState] = useState<DesignDocument | null>(() => {
     if (typeof localStorage === 'undefined') return null;
     try {
-      return parseDesignDocument(localStorage.getItem(DESIGN_STORAGE_KEY));
+      return parseDesignDocument(localStorage.getItem(designKey));
     } catch {
       return null;
     }
@@ -146,7 +228,7 @@ export const CanvasProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const [projectImages, setProjectImages] = useState<ProjectImage[]>(() => {
     if (typeof localStorage === 'undefined') return [];
     try {
-      return parseProjectImages(localStorage.getItem(PROJECT_IMAGES_KEY));
+      return parseProjectImages(localStorage.getItem(imagesKey));
     } catch {
       return [];
     }
@@ -160,6 +242,24 @@ export const CanvasProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const modelScanIdRef = useRef(0);
   const [imagesStorageError, setImagesStorageError] = useState<string | undefined>(undefined);
   const [canvasStorageError, setCanvasStorageError] = useState<string | undefined>(undefined);
+  const [chatHistory, setChatHistory] = useState<ChatEntry[]>(() => loadChatHistory(chatKey));
+
+  const recordChat = useCallback((role: ChatRole, text: string) => {
+    const trimmed = text.trim();
+    if (!trimmed) return;
+    setChatHistory((history) => [
+      ...history.slice(-199),
+      { id: makeGenerationId(), role, text: trimmed, ts: Date.now() },
+    ]);
+  }, []);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(chatKey, JSON.stringify(chatHistory));
+    } catch {
+      // History is best-effort; a full/blocked storage keeps it in memory.
+    }
+  }, [chatHistory, chatKey]);
 
   const refreshModels = useCallback(async () => {
     const scanId = ++modelScanIdRef.current;
@@ -177,7 +277,13 @@ export const CanvasProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       setAvailableModels(names);
       setModelsError(undefined);
       if (names.length > 0) {
-        setModel((current) => (names.includes(current) ? current : names[0]));
+        setModel((current) =>
+          names.includes(PREFERRED_MODEL)
+            ? PREFERRED_MODEL
+            : names.includes(current)
+              ? current
+              : names[0],
+        );
       }
     } catch {
       if (scanId === modelScanIdRef.current) setModelsError(OLLAMA_UNREACHABLE_MESSAGE);
@@ -201,6 +307,19 @@ export const CanvasProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
   const registryRef = useRef<GenerationRegistry>(emptyRegistry());
   const cancelledRef = useRef<Set<string>>(new Set());
+  // Browser-fallback abort controllers, keyed by generation id.
+  const browserAbortRef = useRef(new Map<string, AbortController>());
+  // Serializes multi-screen batches so each screen starts (and inherits
+  // site context from earlier screens) only after the previous one lands.
+  const generationQueueRef = useRef<Promise<void>>(Promise.resolve());
+  // Accumulated streamed text per generation (Tauri chunk path) and the
+  // stream length at its last staged-preview commit.
+  const streamTextRef = useRef(new Map<string, string>());
+  const lastCommitRef = useRef(new Map<string, number>());
+
+  const abortBrowserGeneration = useCallback((generationId: string) => {
+    browserAbortRef.current.get(generationId)?.abort();
+  }, []);
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -209,7 +328,8 @@ export const CanvasProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           nodes: nodes.map(sanitizeNode),
           edges: edges.map(sanitizeEdge),
         };
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
+        localStorage.setItem(canvasKey, JSON.stringify(payload));
+        touchProject(projectId);
         setCanvasStorageError(undefined);
       } catch {
         // Storage can be unavailable or full; the canvas still works in memory,
@@ -231,9 +351,33 @@ export const CanvasProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     );
   }, []);
 
+  /** Commits accumulated HTML to the node's staged preview at section
+   * boundaries (or after a long stretch without one), so the page appears
+   * to build top-to-bottom while it streams. */
+  const commitStreamingStage = useCallback(
+    (nodeId: string, generationId: string, accumulated: string) => {
+      if (cancelledRef.current.has(generationId)) return;
+      const lastCommitted = lastCommitRef.current.get(generationId) ?? 0;
+      const grown = accumulated.length - lastCommitted;
+      // Typing effect: also commit on growth outside any <style>/tag, so
+      // titles/paragraphs visibly type out instead of appearing whole.
+      const inStyle =
+        accumulated.lastIndexOf('<style') > accumulated.lastIndexOf('</style>');
+      const inTag = accumulated.lastIndexOf('<') > accumulated.lastIndexOf('>');
+      const typingCommit = grown >= 120 && !inStyle && !inTag;
+      if (!isStageBoundary(accumulated) && grown < 1500 && !typingCommit) return;
+      const staged = stripCodeFences(accumulated);
+      if (!staged) return;
+      lastCommitRef.current.set(generationId, accumulated.length);
+      updateScreenNode(nodeId, { streamingHtmlCode: staged });
+    },
+    [updateScreenNode],
+  );
+
   // Single lifetime listener: streamed chunks are routed by generation id,
   // so concurrent generations never cross-talk and late chunks are ignored.
   useEffect(() => {
+    if (!isTauriRuntime()) return;
     let unlisten: (() => void) | undefined;
     let disposed = false;
     listen<{ generationId?: string; delta?: string }>('ai-generation-chunk', (event) => {
@@ -243,11 +387,11 @@ export const CanvasProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       const entry = routeChunk(registryRef.current, cancelledRef.current, generationId);
       if (!entry) return;
       registryRef.current = withChunk(registryRef.current, generationId, delta);
-      const updated = registryRef.current.get(generationId);
-      if (updated && entry.kind === 'new') {
-        updateScreenNode(entry.nodeId, {
-          title: `Generating… ${updated.streamedChars} chars`,
-        });
+      const accumulated = (streamTextRef.current.get(generationId) ?? '') + delta;
+      streamTextRef.current.set(generationId, accumulated);
+      updateScreenNode(entry.nodeId, { streamedChars: accumulated.length });
+      if (entry.kind !== 'edit') {
+        commitStreamingStage(entry.nodeId, generationId, accumulated);
       }
     })
       .then((fn) => {
@@ -264,10 +408,10 @@ export const CanvasProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         // noop
       }
     };
-  }, [updateScreenNode]);
+  }, [commitStreamingStage, updateScreenNode]);
 
   const runGeneration = useCallback(
-    async ({ nodeId, prompt, kind, previous }: RunGenerationArgs) => {
+    async ({ nodeId, prompt, kind, deviceType, titleSuffix, previous }: RunGenerationArgs) => {
       const generationId = makeGenerationId();
       const entry: ActiveGeneration = {
         generationId,
@@ -277,6 +421,11 @@ export const CanvasProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         previous,
       };
       registryRef.current = beginGeneration(registryRef.current, entry);
+      if (kind === 'edit') {
+        updateScreenNode(nodeId, {
+          editCursorSelector: cursorSelectorForInstruction(prompt),
+        });
+      }
       cancelledRef.current.delete(generationId);
 
       setNodes((nds) =>
@@ -299,55 +448,151 @@ export const CanvasProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       );
 
       try {
+        // Shared facts from screens already on the canvas, so this screen
+        // reuses the same persona/navigation/contacts instead of inventing new ones.
+        const siteContext = extractSiteContext(
+          nodesRef.current
+            .filter((n) => n.id !== nodeId && !n.id.startsWith('design-') && n.data.htmlCode)
+            .map((n) => n.data.htmlCode),
+          designDocument?.content,
+          projectName,
+        );
+        const effectiveDesignMd =
+          [designDocument?.content, siteContext].filter(Boolean).join('\n\n') || undefined;
+        const isEdit = kind === 'edit';
         const payload: LLMRequestPayload = {
           provider: 'Ollama',
           model: activeModel,
-          prompt,
+          prompt: isEdit ? buildEditPrompt(prompt, previous?.htmlCode ?? '') : prompt,
           generationId,
-          designMd: designDocument?.content || undefined,
+          systemPrompt: isEdit ? EDIT_SYSTEM_PROMPT : deviceSystemPrompt(deviceType),
+          designMd: effectiveDesignMd,
           images: (() => {
             const payloadImages = toImagePayload(projectImages);
             return payloadImages.length > 0 ? payloadImages : undefined;
           })(),
         };
-        const result = await invoke<ScreenGenerationOutput>('generate_screen_layout', {
-          request: payload,
-        });
+        let result: ScreenGenerationOutput;
+        if (isTauriRuntime()) {
+          result = await invoke<ScreenGenerationOutput>('generate_screen_layout', {
+            request: payload,
+          });
+        } else {
+          // Browser-only dev: stream from Ollama directly, mirroring the
+          // Rust command's prompt assembly and title/token derivation.
+          const controller = new AbortController();
+          browserAbortRef.current.set(generationId, controller);
+          const htmlCode = await streamGenerateViaHttp({
+            model: payload.model,
+            prompt: payload.prompt,
+            system: isEdit
+              ? `${EDIT_SYSTEM_PROMPT}${payload.designMd ? `\n\n${payload.designMd}` : ''}`
+              : screenSystemPrompt(payload.designMd, deviceType),
+            images: payload.images,
+            signal: controller.signal,
+            onProgress: (accumulated) => {
+              updateScreenNode(nodeId, { streamedChars: accumulated.length });
+              if (!isEdit) commitStreamingStage(nodeId, generationId, accumulated);
+            },
+          });
+          result = {
+            screenId: nodeId,
+            generationId,
+            title: deriveTitle(htmlCode, payload.prompt),
+            htmlCode,
+            designTokens: extractDesignTokens(htmlCode),
+          };
+        }
         if (cancelledRef.current.has(generationId)) return;
+        if (kind === 'edit') {
+          const spliced = previous ? spliceFragment(previous.htmlCode, result.htmlCode) : null;
+          if (!spliced) throw new Error('Could not apply targeted edit');
+          result = { ...result, htmlCode: spliced };
+        }
+        const consolidatedHtml = consolidateStyles(result.htmlCode);
+        // Regenerations/edits keep the node's existing title (identity/
+        // position), new screens take the derived title.
+        const currentTitle =
+          kind !== 'new'
+            ? nodesRef.current.find((n) => n.id === nodeId)?.data.title
+            : undefined;
+        const finalTitle =
+          currentTitle || `${result.title || 'Generated Screen'}${titleSuffix ?? ''}`;
         updateScreenNode(nodeId, {
-          title: result.title || 'Generated Screen',
-          htmlCode: result.htmlCode,
+          title: finalTitle,
+          htmlCode: consolidatedHtml,
+          streamingHtmlCode: undefined,
+          streamedChars: undefined, editCursorSelector: undefined,
           designTokens: result.designTokens || [],
           isGenerating: false,
           generationError: undefined,
         });
+        recordChat(
+          'system',
+          kind === 'edit'
+            ? `Edited "${finalTitle}"`
+            : kind === 'regenerate'
+              ? `Updated "${finalTitle}"`
+              : `Generated "${finalTitle}"`,
+        );
       } catch (err) {
         if (cancelledRef.current.has(generationId)) return;
         const message = String(err);
-        if (kind === 'regenerate' && previous) {
-          updateScreenNode(nodeId, { ...previous, isGenerating: false, generationError: message });
+        recordChat('system', `Failed: ${message.slice(0, 160)}`);
+        if ((kind === 'regenerate' || kind === 'edit') && previous) {
+          updateScreenNode(nodeId, {
+            ...previous,
+            streamingHtmlCode: undefined,
+            streamedChars: undefined, editCursorSelector: undefined,
+            isGenerating: false,
+            generationError: message,
+          });
         } else {
-          updateScreenNode(nodeId, { isGenerating: false, generationError: message });
+          updateScreenNode(nodeId, {
+            streamingHtmlCode: undefined,
+            streamedChars: undefined, editCursorSelector: undefined,
+            isGenerating: false,
+            generationError: message,
+          });
         }
       } finally {
         registryRef.current = finishGeneration(registryRef.current, generationId);
         cancelledRef.current.delete(generationId);
+        browserAbortRef.current.delete(generationId);
+        streamTextRef.current.delete(generationId);
+        lastCommitRef.current.delete(generationId);
       }
     },
-    [activeModel, designDocument, projectImages, updateScreenNode],
+    [activeModel, designDocument, projectImages, updateScreenNode, commitStreamingStage, recordChat, projectName],
   );
 
   const cancelScreenGeneration = useCallback((nodeId: string) => {
     const entry = [...registryRef.current.values()].find((g) => g.nodeId === nodeId);
     if (!entry) return;
+    recordChat(
+      'system',
+      `Cancelled "${nodesRef.current.find((n) => n.id === nodeId)?.data.title ?? 'screen'}"`,
+    );
     cancelledRef.current.add(entry.generationId);
-    invoke('cancel_generation', { generationId: entry.generationId }).catch(() => {});
+    cancelGenerationViaTauri(entry.generationId);
+    abortBrowserGeneration(entry.generationId);
     if (entry.previous) {
-      updateScreenNode(nodeId, { ...entry.previous, isGenerating: false, generationError: undefined });
+      updateScreenNode(nodeId, {
+        ...entry.previous,
+        streamingHtmlCode: undefined,
+        streamedChars: undefined, editCursorSelector: undefined,
+        isGenerating: false,
+        generationError: undefined,
+      });
     } else {
-      updateScreenNode(nodeId, { isGenerating: false, generationError: 'Generation cancelled' });
+      updateScreenNode(nodeId, {
+        streamingHtmlCode: undefined,
+        streamedChars: undefined, editCursorSelector: undefined,
+        isGenerating: false,
+        generationError: 'Generation cancelled',
+      });
     }
-  }, [updateScreenNode]);
+  }, [updateScreenNode, abortBrowserGeneration, recordChat]);
 
   const onNodesChange: OnNodesChange = useCallback(
     (changes) => setNodes((nds) => applyNodeChanges(changes, nds)),
@@ -379,6 +624,10 @@ export const CanvasProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     setSelectedEdgeId(id);
   }, []);
 
+  const deselectNode = useCallback((id: string) => {
+    setNodes((nds) => nds.map((n) => (n.id === id ? { ...n, selected: false } : n)));
+  }, []);
+
   const updateEdgeInteraction = useCallback((id: string, interaction: InteractionKind) => {
     setEdges((eds) =>
       eds.map((edge) =>
@@ -395,7 +644,7 @@ export const CanvasProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const clearCanvas = useCallback(() => {
     for (const entry of registryRef.current.values()) {
       cancelledRef.current.add(entry.generationId);
-      invoke('cancel_generation', { generationId: entry.generationId }).catch(() => {});
+      cancelGenerationViaTauri(entry.generationId);
     }
     registryRef.current = emptyRegistry();
     cancelledRef.current.clear();
@@ -403,7 +652,7 @@ export const CanvasProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     setEdges([]);
     setSelectedEdgeId(null);
     try {
-      localStorage.removeItem(STORAGE_KEY);
+      localStorage.removeItem(canvasKey);
     } catch {
       // Ignore unavailable storage.
     }
@@ -418,16 +667,164 @@ export const CanvasProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const generateScreen = useCallback(
     async (prompt: string, sourceNodeId?: string) => {
       if (!designDocument) return;
-      const id = `screen-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-      const { x, y } = placementForNewScreen(nodesRef.current, sourceNodeId);
-      addScreenNode(id, x, y, {
-        title: 'Generating…',
-        htmlCode: '',
-        designTokens: [],
-        prompt,
-        isGenerating: true,
+      // Pre-process: one prompt may intend several screens (variations or a
+      // page list). Each planned screen gets its own node up front.
+      const planned = planScreens(prompt);
+
+      // Referencing the selected screen in chat: a plain/update instruction
+      // modifies that screen in place; "duplicate and modify" clones it
+      // first and modifies the copy; a bare "duplicate" just clones.
+      if (planned.length === 1) {
+        const references = (
+          sourceNodeId
+            ? nodesRef.current.filter((n) => n.id === sourceNodeId)
+            : nodesRef.current.filter((n) => n.selected)
+        ).filter((n) => !n.data.isGenerating && !n.id.startsWith('design-'));
+        if (references.length > 0) {
+          const text = planned[0].prompt;
+          const wantsDuplicate = /\b(duplicate|copy)\b/i.test(text);
+          const hasModifyVerb =
+            /\b(modify|change|update|edit|tweak|alter|adjust|redesign|restyle|improve)\b/i.test(text);
+
+          const cloneReference = (refNode: (typeof references)[number], forModify: boolean) => {
+            const cloneId = `screen-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+            const deviceType = refNode.data.deviceType ?? 'desktop';
+            const { x, y } = placementForNewScreen(
+              nodesRef.current.map((n) => ({
+                id: n.id,
+                position: n.position,
+                width: widthForDevice(n.data.deviceType),
+              })),
+              refNode.id,
+              widthForDevice(deviceType),
+            );
+            const title = `${refNode.data.title} copy`;
+            addScreenNode(cloneId, x, y, {
+              ...refNode.data,
+              title,
+              prompt: text,
+              deviceType,
+              isGenerating: forModify,
+              generationError: undefined,
+              streamingHtmlCode: undefined,
+              streamedChars: undefined, editCursorSelector: undefined,
+            });
+            recordChat('system', `Duplicated "${title}"`);
+            return { id: cloneId, deviceType, title };
+          };
+
+          if (wantsDuplicate && !hasModifyVerb) {
+            for (const refNode of references) cloneReference(refNode, false);
+            return;
+          }
+
+          // Serialized through the queue: each target starts only after the
+          // previous one lands, inheriting its site context.
+          let chain = generationQueueRef.current;
+          if (wantsDuplicate) {
+            for (const refNode of references) {
+              const clone = cloneReference(refNode, true);
+              const previous: ScreenSnapshot = {
+                title: clone.title,
+                htmlCode: refNode.data.htmlCode,
+                designTokens: refNode.data.designTokens,
+              };
+              const editMode = isLocalizedEdit(text) && Boolean(refNode.data.htmlCode);
+              const regenPrompt = editMode
+                ? text
+                : buildRegenerationPrompt(text, refNode.data.htmlCode);
+              const cloneId = clone.id;
+              const cloneDeviceType = clone.deviceType;
+              chain = chain.then(() =>
+                runGeneration({
+                  nodeId: cloneId,
+                  prompt: regenPrompt,
+                  kind: editMode ? 'edit' : 'regenerate',
+                  deviceType: cloneDeviceType,
+                  previous,
+                }),
+              );
+            }
+          } else {
+            for (const refNode of references) {
+              const previous: ScreenSnapshot = {
+                title: refNode.data.title,
+                htmlCode: refNode.data.htmlCode,
+                designTokens: refNode.data.designTokens,
+              };
+              const editMode = isLocalizedEdit(text) && Boolean(refNode.data.htmlCode);
+              const regenPrompt = editMode
+                ? text
+                : buildRegenerationPrompt(text, refNode.data.htmlCode);
+              const refId = refNode.id;
+              const refDeviceType = refNode.data.deviceType ?? 'desktop';
+              chain = chain.then(() =>
+                runGeneration({
+                  nodeId: refId,
+                  prompt: regenPrompt,
+                  kind: editMode ? 'edit' : 'regenerate',
+                  deviceType: refDeviceType,
+                  previous,
+                }),
+              );
+            }
+          }
+          generationQueueRef.current = chain.catch(() => {});
+          await chain;
+          return;
+        }
+      }
+      const screens = planned.map((plan) => {
+        const id = `screen-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+        const deviceType = inferDeviceType(plan.prompt);
+        const { x, y } = placementForNewScreen(
+          nodesRef.current.map((n) => ({
+            id: n.id,
+            position: n.position,
+            width: widthForDevice(n.data.deviceType),
+          })),
+          sourceNodeId,
+          widthForDevice(deviceType),
+        );
+        addScreenNode(id, x, y, {
+          title: 'Generating…',
+          htmlCode: '',
+          designTokens: [],
+          prompt: plan.prompt,
+          deviceType,
+          isGenerating: true,
+        });
+        return { id, prompt: plan.prompt, deviceType, titleSuffix: plan.titleSuffix };
       });
-      await runGeneration({ nodeId: id, prompt, kind: 'new' });
+
+      if (screens.length === 1) {
+        const [only] = screens;
+        await runGeneration({
+          nodeId: only.id,
+          prompt: only.prompt,
+          kind: 'new',
+          deviceType: only.deviceType,
+          titleSuffix: only.titleSuffix,
+        });
+        return;
+      }
+
+      // Multi-screen batch: run serialized so each screen inherits site
+      // context from the siblings that completed before it.
+      let chain = generationQueueRef.current;
+      for (const screen of screens) {
+        chain = chain.then(() =>
+          runGeneration({
+            nodeId: screen.id,
+            prompt: screen.prompt,
+            kind: 'new',
+            deviceType: screen.deviceType,
+            titleSuffix: screen.titleSuffix,
+          }),
+        );
+      }
+      generationQueueRef.current = chain.catch(() => {});
+      await chain;
     },
     [addScreenNode, runGeneration, designDocument],
   );
@@ -445,6 +842,7 @@ export const CanvasProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         nodeId,
         prompt: buildRegenerationPrompt(instruction.trim(), node.data.htmlCode),
         kind: 'regenerate',
+        deviceType: node.data.deviceType ?? 'desktop',
         previous,
       });
     },
@@ -465,6 +863,7 @@ export const CanvasProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         nodeId,
         prompt: node.data.prompt,
         kind: isRegenerate ? 'regenerate' : 'new',
+        deviceType: node.data.deviceType ?? 'desktop',
         previous: isRegenerate ? previous : undefined,
       });
     },
@@ -490,11 +889,42 @@ export const CanvasProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     }
   }, [cancelScreenGeneration, selectedEdgeId]);
 
+  // Delete/Backspace removes the selected screen (ReactFlow's own delete
+  // handling is disabled in InfiniteCanvas so this also cleans up edges,
+  // cancels any generation, and persists via deleteScreen).
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Delete' && e.key !== 'Backspace') return;
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (/^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName) || target.isContentEditable)
+      ) {
+        return;
+      }
+      const selected = nodesRef.current.find((n) => n.selected);
+      if (!selected) return;
+      e.preventDefault();
+      deleteScreen(selected.id);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [deleteScreen]);
+
   const duplicateScreen = useCallback((nodeId: string) => {
     const source = nodesRef.current.find((n) => n.id === nodeId);
     if (!source || source.data.isGenerating) return;
     const id = `screen-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-    const { x, y } = placementForNewScreen(nodesRef.current, nodeId);
+    const { x, y } = placementForNewScreen(
+      nodesRef.current.map((n) => ({
+        id: n.id,
+        position: n.position,
+        width: widthForDevice(n.data.deviceType),
+      })),
+      nodeId,
+      widthForDevice(source.data.deviceType),
+    );
     const node: Node<ScreenData> = {
       id,
       type: 'screenNode',
@@ -512,8 +942,37 @@ export const CanvasProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
   const generateDesignDocument = useCallback(
     async (brief: string, onProgress?: (text: string) => void): Promise<string> => {
+      const briefWithProject = `${brief}\n\nProject context: this project is named "${projectName}". Unless the brief above explicitly gives a different business name, use "${projectName}" as the brand/studio name throughout the DESIGN.md (front-matter name and description).`;
       const generationId = makeGenerationId();
       designGenerationIdRef.current = generationId;
+      if (!isTauriRuntime()) {
+        // Browser-only dev: stream from Ollama directly (see runGeneration).
+        const controller = new AbortController();
+        browserAbortRef.current.set(generationId, controller);
+        try {
+          const document = await streamGenerateViaHttp({
+            model: activeModel,
+            prompt: briefWithProject,
+            system: DESIGN_MD_SYSTEM_PROMPT,
+            images: (() => {
+              const payloadImages = toImagePayload(projectImages);
+              return payloadImages.length > 0 ? payloadImages : undefined;
+            })(),
+            signal: controller.signal,
+            onProgress,
+          });
+          if (cancelledRef.current.has(generationId)) {
+            throw new Error('Generation cancelled');
+          }
+          return closeUnterminatedFrontmatter(document);
+        } finally {
+          if (designGenerationIdRef.current === generationId) {
+            designGenerationIdRef.current = null;
+          }
+          cancelledRef.current.delete(generationId);
+          browserAbortRef.current.delete(generationId);
+        }
+      }
       let accumulated = '';
       const unlisten = await listen<{ generationId?: string; delta?: string }>(
         'ai-generation-chunk',
@@ -535,7 +994,7 @@ export const CanvasProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           request: {
             provider: 'Ollama',
             model: activeModel,
-            prompt: brief,
+            prompt: briefWithProject,
             generationId,
             images: (() => {
               const payloadImages = toImagePayload(projectImages);
@@ -548,7 +1007,7 @@ export const CanvasProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         if (cancelledRef.current.has(generationId)) {
           throw new Error('Generation cancelled');
         }
-        return document;
+        return closeUnterminatedFrontmatter(document);
       } finally {
         try {
           unlisten();
@@ -561,14 +1020,14 @@ export const CanvasProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         cancelledRef.current.delete(generationId);
       }
     },
-    [activeModel, projectImages],
+    [activeModel, projectImages, projectName],
   );
 
   const persistProjectImages = useCallback((images: ProjectImage[]) => {
     projectImagesRef.current = images;
     setProjectImages(images);
     try {
-      localStorage.setItem(PROJECT_IMAGES_KEY, serializeProjectImages(images));
+      localStorage.setItem(imagesKey, serializeProjectImages(images));
       setImagesStorageError(undefined);
     } catch {
       // Storage can be unavailable or full; images stay in memory, but
@@ -604,8 +1063,9 @@ export const CanvasProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     // Record the cancellation locally: the backend may not have registered the
     // generation yet (e.g. while the chunk listener is still being set up).
     cancelledRef.current.add(generationId);
-    invoke('cancel_generation', { generationId }).catch(() => {});
-  }, []);
+    cancelGenerationViaTauri(generationId);
+    abortBrowserGeneration(generationId);
+  }, [abortBrowserGeneration]);
 
   const acceptDesignDocument = useCallback(
     (content: string, source: DesignSource): boolean => {
@@ -615,8 +1075,39 @@ export const CanvasProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         updatedAt: new Date().toISOString(),
       };
       setDesignDocumentState(doc);
+
+      // Keep a host-rendered design-system screen on the canvas, updated in
+      // place whenever a DESIGN.md is (re)accepted.
+      const designNodeId = `design-${projectId}`;
+      const previewHtml = buildDesignPreviewHtml(content);
+      const designData: ScreenData = {
+        title: `${parseDesignFrontmatter(content).name} — Design System`,
+        htmlCode: previewHtml,
+        designTokens: extractDesignTokens(previewHtml),
+        deviceType: 'desktop',
+      };
+      if (nodesRef.current.some((n) => n.id === designNodeId)) {
+        const updatedNodes = nodesRef.current.map((n) =>
+          n.id === designNodeId ? { ...n, data: { ...n.data, ...designData } } : n,
+        );
+        nodesRef.current = updatedNodes;
+        setNodes(updatedNodes);
+      } else {
+        const { x, y } = placementForNewScreen(
+          nodesRef.current.map((n) => ({
+            id: n.id,
+            position: n.position,
+            width: widthForDevice(n.data.deviceType),
+          })),
+          undefined,
+          widthForDevice('desktop'),
+        );
+        addScreenNode(designNodeId, x, y, designData);
+      }
+      recordChat('system', `DESIGN.md accepted (${parseDesignFrontmatter(content).name})`);
+
       try {
-        localStorage.setItem(DESIGN_STORAGE_KEY, serializeDesignDocument(doc));
+        localStorage.setItem(designKey, serializeDesignDocument(doc));
         return true;
       } catch {
         // Storage can be unavailable in restricted webviews; keep it in memory
@@ -624,17 +1115,24 @@ export const CanvasProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         return false;
       }
     },
-    [],
+    [addScreenNode, designKey, projectId, recordChat],
   );
 
   const clearDesignDocument = useCallback(() => {
     setDesignDocumentState(null);
+    const designNodeId = `design-${projectId}`;
+    nodesRef.current = nodesRef.current.filter((n) => n.id !== designNodeId);
+    setNodes((nds) => nds.filter((n) => n.id !== designNodeId));
+    setEdges((eds) =>
+      eds.filter((e) => e.source !== designNodeId && e.target !== designNodeId),
+    );
+    recordChat('system', 'DESIGN.md cleared');
     try {
-      localStorage.removeItem(DESIGN_STORAGE_KEY);
+      localStorage.removeItem(designKey);
     } catch {
       // Ignore unavailable storage.
     }
-  }, []);
+  }, [designKey, projectId, recordChat]);
 
   return (
     <CanvasContext.Provider
@@ -674,6 +1172,12 @@ export const CanvasProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         removeProjectImage,
         imagesStorageError,
         canvasStorageError,
+        projectId,
+        projectName,
+        renameProject: onRenameProject,
+        deselectNode,
+        chatHistory,
+        recordChat,
       }}
     >
       {children}

@@ -25,6 +25,9 @@
   /* Layout */
   --sidebar-width: 320px;
 
+  /* Generating-state rainbow glass (near-zero opacity colour layer) */
+  --rainbow-glass-opacity: 0.75;
+
   /* Borders & Shadows */
   --radius-sm: 6px;
   --radius-md: 12px;

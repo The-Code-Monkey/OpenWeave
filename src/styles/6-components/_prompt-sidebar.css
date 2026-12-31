@@ -130,6 +130,54 @@
   display: block;
 }
 
+/* Referenced-screen pills shown above the composer for selected screens. */
+.c-prompt-sidebar__refs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--spacing-xs);
+}
+
+.c-prompt-sidebar__ref-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--spacing-xs);
+  max-width: 100%;
+  padding: 3px var(--spacing-sm);
+  font-size: var(--font-size-sm);
+  font-weight: 600;
+  color: var(--color-text-primary);
+  background-color: var(--color-bg-surface-elevated);
+  border: 1px solid var(--color-accent-primary);
+  border-radius: 999px;
+}
+
+.c-prompt-sidebar__ref-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.c-prompt-sidebar__ref-remove {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  font-size: 11px;
+  line-height: 1;
+  color: var(--color-text-secondary);
+  background: transparent;
+  border: none;
+  border-radius: 50%;
+  cursor: pointer;
+}
+
+.c-prompt-sidebar__ref-remove:hover {
+  color: var(--color-text-primary);
+  background-color: var(--color-border);
+}
+
 .c-prompt-sidebar__attachment-remove {
   position: absolute;
   top: 2px;

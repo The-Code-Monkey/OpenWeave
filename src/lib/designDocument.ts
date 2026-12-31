@@ -1,5 +1,9 @@
 export const DESIGN_STORAGE_KEY = 'openweave.design.v1';
 
+/** Per-project DESIGN.md storage key. */
+export const designKeyForProject = (projectId: string): string =>
+  `openweave.design.${projectId}`;
+
 export type DesignSource = 'generated' | 'user';
 
 export interface DesignDocument {
@@ -119,6 +123,130 @@ export const validateDesignDocument = (content: string): string[] => {
   if (!seen.has('colors')) problems.push('Missing ## Colors section.');
 
   return problems;
+};
+
+const unquote = (value: string): string => {
+  const trimmed = value.trim();
+  return trimmed.length >= 2 &&
+    ((trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+      (trimmed.startsWith("'") && trimmed.endsWith("'")))
+    ? trimmed.slice(1, -1)
+    : trimmed;
+};
+
+const kebab = (key: string): string =>
+  key.replace(/([a-z0-9])([A-Z])/g, '$1-$2').toLowerCase();
+
+/** `{colors.primary}` → `var(--color-primary)`; plain values pass through. */
+const resolveTokenRef = (value: string): string =>
+  value.replace(/\{([\w.-]+)\}/g, (_, path: string) => {
+    const [head, ...rest] = path.split('.');
+    const mapped = { colors: 'color', rounded: 'radius' }[head] ?? head;
+    return `var(--${[mapped, ...rest].map(kebab).join('-')})`;
+  });
+
+/** Layout utilities injected with every screen, so models don't rewrite
+ * grid/container/section plumbing on each generation. */
+const LAYOUT_CSS = [
+  '.container{max-width:1200px;margin:0 auto;}',
+  '.section{padding:var(--spacing-xl);}',
+  '.grid{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));gap:var(--spacing-lg);align-items:start;}',
+  ...Array.from({ length: 12 }, (_, i) => `.col-${i + 1}{grid-column:span ${i + 1};}`),
+  '.col-full{grid-column:1/-1;}',
+  '.flex{display:flex;gap:var(--spacing-md);}',
+  '.flex-col{flex-direction:column;}',
+  '.items-center{align-items:center;}',
+  '.justify-between{justify-content:space-between;}',
+].join('');
+
+/**
+ * Builds the token stylesheet (`:root` custom properties plus component
+ * classes) from DESIGN.md front matter, so generated screens don't have to
+ * re-emit token values. Line-based subset parser for the front matter shape
+ * the design prompt produces: top-level sections, indented keys, and one
+ * level of nesting under typography/motion/components entries.
+ */
+export const buildTokenCss = (content: string): string => {
+  const lines = content.split('\n');
+  const open = lines.findIndex((l) => l.trim() !== '');
+  if (open < 0 || lines[open].trim() !== '---') return '';
+  const close = lines.findIndex((l, i) => i > open && l.trim() === '---');
+  if (close < 0) return '';
+
+  const vars: string[] = [];
+  const rules: string[] = [];
+  let section = '';
+  let entry = '';
+  let currentRule: string[] | null = null;
+  let firstFontFamily: string | null = null;
+
+  const varName = (parts: string[]): string => `--${parts.map(kebab).join('-')}`;
+  const closeRule = () => {
+    if (currentRule) rules.push(`${currentRule.join('')}}`);
+    currentRule = null;
+  };
+
+  for (const line of lines.slice(open + 1, close)) {
+    if (!line.trim() || /^\s*#/.test(line)) continue;
+    const indent = line.length - line.trimStart().length;
+    const match = /^([A-Za-z][\w-]*)\s*:\s*(.*)$/.exec(line.trim());
+    if (!match) continue;
+    const [, key, rawValue] = match;
+    const value = unquote(rawValue);
+
+    if (indent === 0) {
+      section = key;
+      entry = '';
+      closeRule();
+      continue;
+    }
+    if (indent === 2) {
+      entry = key;
+      if (section === 'colors') vars.push(`${varName(['color', key])}:${value};`);
+      else if (section === 'spacing') vars.push(`${varName(['spacing', key])}:${value};`);
+      else if (section === 'rounded') vars.push(`${varName(['radius', key])}:${value};`);
+      else if (section === 'components') {
+        closeRule();
+        currentRule = [`.${kebab(key)}{`];
+      }
+      continue;
+    }
+    if (indent !== 4 || !entry) continue;
+    if (section === 'typography') {
+      const prop =
+        key === 'fontFamily' ? 'family'
+        : key === 'fontSize' ? 'size'
+        : key === 'fontWeight' ? 'weight'
+        : key === 'lineHeight' ? 'line'
+        : null;
+      if (prop) {
+        vars.push(`${varName(['type', entry, prop])}:${value};`);
+        // Aliases for the --font-* names models commonly invent.
+        vars.push(`${varName(['font', entry, prop === 'line' ? 'line-height' : prop])}:${value};`);
+      }
+      if (key === 'fontFamily' && !firstFontFamily) firstFontFamily = value;
+    } else if (section === 'motion') {
+      const prop =
+        key === 'duration' ? 'duration'
+        : key === 'delay' ? 'delay'
+        : key === 'timingFunction' ? 'timing'
+        : null;
+      if (prop) {
+        vars.push(`${varName(['motion', entry, prop])}:${value};`);
+        if (prop === 'timing') vars.push(`${varName(['motion', entry, 'timing-function'])}:${value};`);
+      }
+    } else if (section === 'components' && currentRule) {
+      currentRule.push(`${kebab(key)}:${resolveTokenRef(value)};`);
+    }
+  }
+  closeRule();
+
+  if (firstFontFamily) {
+    vars.push(`--font-stack:${firstFontFamily};`);
+    vars.push(`--font-family-base:${firstFontFamily};`);
+    vars.push(`--font-family:${firstFontFamily};`);
+  }
+  return `:root{${vars.join('')}}${rules.join('')}${LAYOUT_CSS}`;
 };
 
 /** A YAML mapping entry counts as valued when its text is not empty and not a comment. */

@@ -1,4 +1,4 @@
-export type GenerationKind = 'new' | 'regenerate';
+export type GenerationKind = 'new' | 'regenerate' | 'edit';
 
 export interface ScreenSnapshot {
   title: string;
@@ -62,7 +62,7 @@ export const withChunk = (
 
 export const buildRegenerationPrompt = (instruction: string, currentHtml: string): string =>
   currentHtml.trim()
-    ? `${instruction}\n\nCurrent screen HTML:\n${currentHtml}`
+    ? `${instruction}\n\nPreserve everything the instruction does not mention exactly as-is: keep all other elements, text, classes, and style rules verbatim — change only what the instruction requires; do not redesign or rearrange untouched parts.\n\nCurrent screen HTML:\n${currentHtml}`
     : instruction;
 
 export const makeGenerationId = (): string =>

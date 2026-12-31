@@ -1,5 +1,9 @@
 export const PROJECT_IMAGES_KEY = 'openweave.assets.v1';
 
+/** Per-project attached-images storage key. */
+export const imagesKeyForProject = (projectId: string): string =>
+  `openweave.assets.${projectId}`;
+
 export interface ProjectImage {
   id: string;
   name: string;

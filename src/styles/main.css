@@ -10,4 +10,6 @@
 @import './6-components/_preview.css';
 @import './6-components/_interaction-edge.css';
 @import './6-components/_edge-inspector.css';
+@import './6-components/_project-home.css';
+@import './6-components/_chat-history.css';
 @import './7-utilities/_utilities.css';

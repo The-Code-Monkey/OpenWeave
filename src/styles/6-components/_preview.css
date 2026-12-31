@@ -1,8 +1,12 @@
+/* Height is set inline from the measured content height (min 1500px) by
+   SandboxedPreview, so the preview grows instead of scrolling. */
 .c-sandbox-preview {
   display: block;
+  flex: 1 1 auto;
   width: 100%;
-  height: 100%;
-  min-height: 180px;
   border: none;
   background-color: #ffffff;
+  /* Previews are inert: clicks fall through to the node so the whole
+     screen can be selected/dragged, never just the iframe content. */
+  pointer-events: none;
 }

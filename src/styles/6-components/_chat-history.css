@@ -1,0 +1,41 @@
+/* Chat history log above the composer. */
+.c-chat-history {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-right: 4px;
+}
+
+.c-chat-history__entry {
+  display: flex;
+  gap: var(--spacing-sm);
+  font-size: var(--font-size-sm);
+  line-height: 1.4;
+}
+
+.c-chat-history__role {
+  flex: 0 0 auto;
+  font-size: 0.65rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  padding-top: 2px;
+  color: var(--color-text-secondary);
+}
+
+.c-chat-history__entry--user .c-chat-history__role {
+  color: var(--color-accent-primary);
+}
+
+.c-chat-history__text {
+  color: var(--color-text-primary);
+  overflow-wrap: anywhere;
+}
+
+.c-chat-history__entry--system .c-chat-history__text {
+  color: var(--color-text-secondary);
+}

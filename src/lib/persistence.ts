@@ -3,6 +3,10 @@ import type { ScreenData, InteractionEdgeData } from '../types/canvas';
 
 export const STORAGE_KEY = 'openweave.canvas.v1';
 
+/** Per-project canvas storage key (legacy STORAGE_KEY is the migrated-from key). */
+export const canvasKeyForProject = (projectId: string): string =>
+  `openweave.canvas.${projectId}`;
+
 export interface PersistedCanvas {
   nodes: Node<ScreenData>[];
   edges: Edge<InteractionEdgeData>[];
@@ -28,6 +32,10 @@ export const sanitizeNode = (node: Node<ScreenData>): Node<ScreenData> => {
       title: interrupted && !data?.htmlCode ? 'Interrupted generation' : data?.title ?? 'Screen',
       htmlCode: data?.htmlCode ?? '',
       designTokens: Array.isArray(data?.designTokens) ? data.designTokens : [],
+      deviceType:
+        data?.deviceType === 'mobile' || data?.deviceType === 'desktop'
+          ? data.deviceType
+          : undefined,
       prompt: typeof data?.prompt === 'string' ? data.prompt : undefined,
       generationError: interrupted
         ? (asNonEmptyString(data?.generationError) ?? 'Generation interrupted')
