@@ -28,6 +28,8 @@ export const InfiniteCanvas: React.FC = () => {
         onConnect={onConnect}
         onEdgeClick={(_event, edge) => selectEdge(edge.id)}
         onPaneClick={() => selectEdge(null)}
+        deleteKeyCode={null}
+        multiSelectionKeyCode={['Meta', 'Control']}
         nodeTypes={nodeTypes}
         edgeTypes={edgeTypes}
         fitView

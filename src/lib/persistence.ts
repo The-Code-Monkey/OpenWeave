@@ -1,9 +1,19 @@
 import type { Node, Edge } from 'reactflow';
 import type { ScreenData, InteractionEdgeData } from '../types/canvas';
+import { placementForNewScreen, screensOverlap, type PositionedScreen } from './placement';
+import { widthForDevice } from './screenSize';
 
 export const STORAGE_KEY = 'openweave.canvas.v1';
 
+/** Bumped whenever the persisted canvas shape changes incompatibly. */
+export const CANVAS_VERSION = 2;
+
+/** Per-project canvas storage key (legacy STORAGE_KEY is the migrated-from key). */
+export const canvasKeyForProject = (projectId: string): string =>
+  `openweave.canvas.${projectId}`;
+
 export interface PersistedCanvas {
+  version?: number;
   nodes: Node<ScreenData>[];
   edges: Edge<InteractionEdgeData>[];
 }
@@ -28,6 +38,10 @@ export const sanitizeNode = (node: Node<ScreenData>): Node<ScreenData> => {
       title: interrupted && !data?.htmlCode ? 'Interrupted generation' : data?.title ?? 'Screen',
       htmlCode: data?.htmlCode ?? '',
       designTokens: Array.isArray(data?.designTokens) ? data.designTokens : [],
+      deviceType:
+        data?.deviceType === 'mobile' || data?.deviceType === 'desktop'
+          ? data.deviceType
+          : undefined,
       prompt: typeof data?.prompt === 'string' ? data.prompt : undefined,
       generationError: interrupted
         ? (asNonEmptyString(data?.generationError) ?? 'Generation interrupted')
@@ -56,11 +70,41 @@ export const parsePersistedCanvas = (raw: string | null): PersistedCanvas => {
 
   try {
     const parsed = JSON.parse(raw) as Partial<PersistedCanvas>;
-    return {
-      nodes: Array.isArray(parsed.nodes) ? parsed.nodes.map(sanitizeNode) : [],
-      edges: Array.isArray(parsed.edges) ? parsed.edges.map(sanitizeEdge) : [],
-    };
+    const nodes = Array.isArray(parsed.nodes) ? parsed.nodes.map(sanitizeNode) : [];
+    const edges = Array.isArray(parsed.edges) ? parsed.edges.map(sanitizeEdge) : [];
+    // Unversioned payloads predate the 1440px device widths: 320px-era
+    // positions overlap at the new size, so re-space them once. Current saves
+    // are stamped and load exactly as stored.
+    if (parsed.version !== CANVAS_VERSION && nodesOverlap(nodes)) {
+      return { nodes: relayoutNodes(nodes), edges };
+    }
+    return { nodes, edges };
   } catch {
     return emptyCanvas();
   }
+};
+
+const asOccupied = (nodes: Node<ScreenData>[]): PositionedScreen[] =>
+  nodes.map((n) => ({
+    id: n.id,
+    position: n.position,
+    width: widthForDevice(n.data.deviceType),
+  }));
+
+const nodesOverlap = (nodes: Node<ScreenData>[]): boolean =>
+  screensOverlap(asOccupied(nodes));
+
+/** Sequentially re-place nodes at current device widths, keeping their order. */
+const relayoutNodes = (nodes: Node<ScreenData>[]): Node<ScreenData>[] => {
+  const placed: Node<ScreenData>[] = [];
+  return nodes.map((node) => {
+    const { x, y } = placementForNewScreen(
+      asOccupied(placed),
+      undefined,
+      widthForDevice(node.data.deviceType),
+    );
+    const next = { ...node, position: { x, y } };
+    placed.push(next);
+    return next;
+  });
 };

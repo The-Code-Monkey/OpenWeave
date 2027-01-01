@@ -4,3 +4,9 @@ src-tauri/target
 src-tauri/gen
 .DS_Store
 *.log
+
+# Agent skills installed via prometheus (pinned by prometheus.manifest/lock)
+.agents/skills/
+.claude/skills/
+.cursor/skills/
+.github/skills/

@@ -26,15 +26,15 @@ describe('placementForNewScreen', () => {
       screen('src', 120, 120),
       screen('right-of-src', 488, 120),
     ];
-    expect(placementForNewScreen(screens, 'src')).toEqual({ x: 488, y: 388 });
+    expect(placementForNewScreen(screens, 'src')).toEqual({ x: 488, y: 1668 });
   });
 
   it('never overlaps an existing screen', () => {
-    const screens = [screen('a', 120, 120), screen('b', 488, 120), screen('c', 120, 388)];
+    const screens = [screen('a', 120, 120), screen('b', 488, 120), screen('c', 120, 1668)];
     const placed = placementForNewScreen(screens);
     const overlaps = screens.some(
       (s) =>
-        Math.abs(placed.x - s.position.x) < 320 && Math.abs(placed.y - s.position.y) < 268,
+        Math.abs(placed.x - s.position.x) < 320 && Math.abs(placed.y - s.position.y) < 1548,
     );
     expect(overlaps).toBe(false);
   });

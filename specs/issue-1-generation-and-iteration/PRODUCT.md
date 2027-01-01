@@ -64,5 +64,5 @@ A screen becomes a workable unit on the canvas. I can rename it, duplicate it, d
 - Project files on disk: save/load/export of projects as folders, HTML/React export, and multi-project support. Persistence remains the single-canvas autosave, made backward compatible.
 - Screen stitching: clickable previews, inferred next screens, connection-driven navigation, and any prediction of next actions (the field is removed, not implemented).
 - Structured-output enforcement by the model (JSON mode, tool calling, grammar decoding) and provider-specific response shaping.
-- Provider model discovery for local providers, endpoint configuration UI, and persisting provider/model/key settings.
+- Endpoint configuration UI and persisting provider/model/key settings. (Post-spec follow-up in the same PR: local Ollama model discovery was added — the sidebar scans the local Ollama server for installed models; provider selection and API-key entry were removed from the UI, making generation local-Ollama-only for now.)
 - Undo/redo, multi-select operations, resizing screens, device/viewport frames, and image, screenshot, URL, or voice input.

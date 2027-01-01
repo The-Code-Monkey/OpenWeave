@@ -1,7 +1,7 @@
 .c-edge-inspector {
   position: absolute;
-  right: var(--spacing-lg);
-  bottom: 140px;
+  right: calc(var(--sidebar-width) + var(--spacing-lg));
+  bottom: var(--spacing-lg);
   display: flex;
   align-items: center;
   gap: var(--spacing-sm);

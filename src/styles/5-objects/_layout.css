@@ -1,11 +1,13 @@
 .o-app {
   position: relative;
+  display: flex;
   width: 100vw;
   height: 100vh;
   background-color: var(--color-bg-canvas);
 }
 
 .o-canvas {
-  width: 100%;
+  flex: 1 1 auto;
+  min-width: 0;
   height: 100%;
 }
